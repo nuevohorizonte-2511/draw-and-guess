@@ -1,0 +1,407 @@
+# Draw & Guess --- Arquitectura técnica
+
+**Versión:** 1.0\
+**Fecha:** 4 de diciembre de 2026
+
+## 1. Arquitectura elegida
+
+Arquitectura serverless basada en Cloudflare:
+
+-   Frontend: React + TypeScript + Vite.
+-   Backend HTTP: Cloudflare Workers.
+-   Desarrollo local: `@cloudflare/vite-plugin`, que ejecuta el Worker,
+    el Durable Object y D1 dentro de `workerd` con los bindings reales.
+-   Estado y tiempo real por sala: Durable Objects con almacenamiento
+    SQLite.
+-   Persistencia global: Cloudflare D1.
+-   Comunicación en vivo: WebSocket.
+-   Repositorio: GitHub.
+-   Desarrollo asistido: OpenCode.
+
+Se utilizará un solo repositorio. No se necesita servidor Node.js
+permanente.
+
+## 2. Diagrama lógico
+
+``` text
+Navegador (React)
+  | HTTPS: API, perfil, ranking, catálogo
+  v
+Cloudflare Worker
+  |-- valida credencial y permisos
+  |-- crea/resuelve sala
+  |-- enruta mensajes HTTP
+  |
+  +---- WebSocket ----> Durable Object: GameRoom(roomId)
+  |                       |-- conexiones activas
+  |                       |-- estado de partida
+  |                       |-- temporizador y alarmas
+  |                       |-- palabra secreta
+  |                       |-- validación de respuestas
+  |                       |-- puntuación
+  |                       |-- difusión de eventos
+  |                       |
+  |                       +---- D1: persistencia de perfil/resultados
+  |
+  +--------------------> D1
+```
+
+## 3. Responsabilidades por componente
+
+### 3.1 Frontend
+
+Responsable de: - Renderizar pantallas. - Capturar acciones de
+usuario. - Dibujar localmente con Canvas. - Enviar lotes de trazos. -
+Recibir y reproducir eventos. - Mostrar temporizador basado en la hora
+de cierre enviada por servidor. - Mantener estado visual y reconectar. -
+Nunca decidir resultados definitivos.
+
+El cliente puede hacer validaciones de experiencia de usuario, pero el
+servidor repite todas las validaciones críticas.
+
+### 3.2 Cloudflare Worker
+
+Responsable de: - Rutas HTTP. - Validar credenciales. - Crear sala y
+generar código. - Resolver código a identificador de sala. - Autorizar
+la conexión WebSocket. - Aplicar límites de peticiones. - Consultar D1
+para perfiles, estadísticas y ranking. - Enviar peticiones al Durable
+Object correcto.
+
+No debe mantener en memoria global estado de una sala.
+
+### 3.3 Durable Object `GameRoom`
+
+Una instancia por sala. Es la autoridad de la partida.
+
+Responsable de: - Lobby y miembros. - Estado actual. - Orden de
+turnos. - Configuración de partida. - Equipos. - Selección y secreto de
+palabra. - Temporizador y transiciones. - Recepción y distribución de
+trazos. - Chat y respuestas. - Puntuaciones. - Reconexión y snapshots. -
+Cierre y persistencia del resultado.
+
+Usar almacenamiento SQLite del Durable Object para datos que deban
+sobrevivir a reinicios de la instancia: estado mínimo de sala,
+configuración, miembros, secuencia y snapshot actual del lienzo si es
+necesario. No almacenar indefinidamente cada punto de cada trazo.
+
+Las conexiones WebSocket deben usar la Hibernation API
+(`ctx.acceptWebSocket`, `webSocketMessage`, `webSocketClose`,
+`webSocketError`). No usar `server.accept()`: mantiene el objeto activo y
+factura duración durante toda la conexión. Las respuestas automáticas
+(`setWebSocketAutoResponse`) son preferibles para latidos.
+
+### 3.4 D1
+
+Responsable de información persistente entre partidas: - Perfiles. -
+Estadísticas. - Partidas finalizadas. - Participantes y resultados. -
+Ranking. - Catálogo de palabras generales. - Catálogo de avatares, si se
+administra desde base de datos.
+
+D1 no se utilizará para retransmitir cada trazo ni para almacenar el
+estado efímero de cada mensaje.
+
+## 4. Organización de código propuesta
+
+``` text
+draw-and-guess/
+├── public/
+│   ├── avatars/
+│   ├── sounds/
+│   └── favicon.svg
+├── src/
+│   ├── app/
+│   ├── components/
+│   │   ├── common/
+│   │   ├── players/
+│   │   ├── rooms/
+│   │   ├── drawing/
+│   │   ├── chat/
+│   │   └── leaderboard/
+│   ├── pages/
+│   │   ├── Home/
+│   │   ├── CreateRoom/
+│   │   ├── JoinRoom/
+│   │   ├── Lobby/
+│   │   ├── Game/
+│   │   ├── Results/
+│   │   └── Ranking/
+│   ├── features/
+│   │   ├── authentication/
+│   │   ├── profiles/
+│   │   ├── rooms/
+│   │   ├── drawing/
+│   │   ├── chat/
+│   │   ├── teams/
+│   │   ├── scoring/
+│   │   └── words/
+│   ├── hooks/
+│   ├── services/
+│   ├── stores/
+│   ├── styles/
+│   ├── types/
+│   └── utils/
+├── shared/
+│   └── poc-protocol.ts
+├── worker/
+│   ├── index.ts
+│   ├── api/
+│   ├── durable-objects/
+│   │   └── GameRoom.ts
+│   ├── game-engine/
+│   ├── services/
+│   └── utils/
+├── migrations/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── multiplayer/
+├── docs/
+├── package.json
+├── tsconfig.json
+├── vite.config.ts
+├── wrangler.jsonc
+├── worker-configuration.d.ts
+├── AGENTS.md
+└── README.md
+```
+
+La estructura podrá evolucionar si el código lo justifica. No crear
+carpetas vacías o abstracciones sin uso.
+
+## 5. Identidad y autenticación de invitado
+
+No utilizar el nombre visible como identificador.
+
+Modelo recomendado: 1. El cliente crea una identidad de invitado con
+`crypto.randomUUID()` y la conserva localmente. 2. Envía el
+identificador y nombre al endpoint de sesión. 3. El Worker valida
+formato y emite un token firmado de corta duración o credencial
+equivalente. 4. El servidor mantiene la asociación entre identidad
+interna y perfil. 5. Las conexiones WebSocket presentan una credencial
+válida. 6. Las acciones se autorizan a partir de la identidad
+verificada, nunca de un `playerId` libre enviado en el cuerpo del
+mensaje.
+
+El `playerId` definitivo lo emite el Worker y viaja dentro de la
+credencial firmada. El UUID del cliente es solo una pista local de
+recuperación y no se acepta como identidad. El transporte de esa
+credencial en el upgrade WebSocket (cookie `HttpOnly` o ticket de un
+solo uso) se decidirá en la Fase 1.
+
+La implementación de tokens debe utilizar una biblioteca o mecanismo
+criptográfico mantenido y secretos en variables de entorno de
+Cloudflare. No inventar un algoritmo criptográfico propio.
+
+Para la primera versión, la identidad invitada puede ser recuperable en
+el mismo navegador. No afirmar que es una cuenta recuperable universal.
+
+## 6. Modelo de sala
+
+Cada sala tendrá: - `roomId`: identificador interno aleatorio. -
+`roomCode`: código de invitación. - `hostPlayerId`. - `status`. -
+`settings`. - `players`. - `teams` opcional. - `matchState`. -
+`createdAt`, `lastActivityAt`. - `expiresAt` o política de expiración.
+
+El código público no será la clave primaria ni una credencial de
+autorización. Debe tener entropía suficiente, evitar colisiones y
+limitar intentos de adivinanza.
+
+## 7. Estados del juego
+
+Estados permitidos: - `WAITING` - `STARTING` - `WORD_SELECTION` -
+`DRAWING` - `ROUND_RESULTS` - `NEXT_TURN` - `MATCH_RESULTS` -
+`FINISHED` - `CANCELLED`
+
+Todas las transiciones pasan por una función central del motor de juego.
+Cada transición valida estado actual, permisos y condiciones.
+
+## 8. Tiempo y temporizadores
+
+El servidor es autoritativo: - Guardar `phaseEndsAt` como timestamp UTC
+en milisegundos. - El cliente calcula el contador visual a partir de
+`phaseEndsAt`. - El cliente nunca determina el final real. - Usar
+Durable Object Alarms para transiciones que deban ocurrir aunque no
+llegue un mensaje. - Al reconectar, enviar el estado actual y
+`phaseEndsAt`. - Validar que un evento tardío pertenece a la fase
+actual.
+
+No depender de `setInterval` del navegador para reglas del juego.
+
+## 9. Diseño de dibujo y sincronización
+
+### 9.1 Coordenadas
+
+Definir un lienzo lógico fijo, por ejemplo 1000 × 600 unidades. El
+cliente transforma coordenadas físicas a coordenadas
+normalizadas/lógicas. El servidor y los demás clientes reproducen en el
+mismo espacio lógico.
+
+### 9.2 Evento de trazo
+
+Un lote de trazo puede incluir: - `type`: `DRAW_STROKE`. - `strokeId`. -
+`sequence`. - `tool`: `pen` o `eraser`. - `color`. - `width`. -
+`points`: arreglo de coordenadas lógicas. - `completed`: booleano
+opcional.
+
+No aceptar estilos arbitrarios ni valores fuera de rango. Limitar puntos
+por lote, bytes por mensaje y frecuencia por conexión.
+
+### 9.3 Optimización
+
+-   Agrupar puntos durante un intervalo breve o por cantidad de puntos.
+-   Enviar solo deltas, no imágenes completas.
+-   Usar compresión solo si las pruebas demuestran beneficio.
+-   Mantener secuencia incremental por sala.
+-   Enviar snapshot al reconectar o al entrar en una fase donde
+    corresponda.
+-   Limitar frecuencia de difusión para evitar saturación.
+-   No registrar cada punto en D1.
+
+### 9.4 Deshacer
+
+La opción más sencilla y segura para la primera versión es permitir
+deshacer el último trazo completo del dibujante activo. El servidor
+conserva una pila limitada de trazos de la ronda. El borrador puede
+implementarse como un trazo con composición de borrado o como un evento
+de herramienta, según la estrategia Canvas elegida. La limpieza total
+siempre será un evento validado por servidor.
+
+## 10. Seguridad
+
+-   Autorización por identidad verificada.
+-   Comprobación de pertenencia a sala en cada evento.
+-   Solo el dibujante activo puede emitir trazos.
+-   Solo el anfitrión puede cambiar configuración del lobby.
+-   Palabra secreta solo al dibujante.
+-   No confiar en puntos, aciertos ni tiempos del cliente.
+-   Validar tamaño y esquema de cada mensaje.
+-   Rate limiting por conexión y jugador.
+-   Límite de longitud de chat y nombre.
+-   Sanitizar contenido mostrado; renderizar texto, no HTML arbitrario.
+-   SPA y API en el mismo origen: no se necesitan cabeceras CORS. No
+    abrir `Access-Control-Allow-Origin: *`.
+-   Secretos fuera del repositorio.
+-   No incluir tokens ni palabras secretas en logs.
+-   Códigos de sala con intentos limitados y respuestas de error que no
+    faciliten enumeración.
+
+## 11. Reconexión y recuperación
+
+-   Mantener `playerId` y credencial local.
+-   Al reconectar, validar que el jugador pertenece a la sala.
+-   Reasociar la conexión al miembro existente, no crear duplicado.
+-   Enviar snapshot público filtrado por rol.
+-   Si el jugador era dibujante, aplicar una política explícita:
+    permitir reconexión dentro de una ventana breve o cerrar el turno.
+-   Mantener una ventana inicial sugerida de 30 segundos.
+-   No pausar el temporizador global por la desconexión de un jugador.
+-   Si el anfitrión desaparece definitivamente, transferir el rol al
+    participante conectado con mayor antigüedad, salvo que la sala se
+    cierre.
+
+## 12. Persistencia y consistencia
+
+-   El estado efímero de la sala vive en el Durable Object.
+-   Persistir el estado mínimo necesario para recuperación.
+-   Guardar una partida final mediante una operación idempotente.
+-   Usar `matchId` único y restricción única en D1 para impedir
+    duplicados.
+-   Actualizar estadísticas en una transacción o flujo idempotente.
+-   Las partidas canceladas no actualizan ranking.
+-   Definir retención para partidas e historial.
+
+## 13. Observabilidad
+
+Registrar eventos técnicos sin datos secretos: - creación/cierre de
+sala; - errores de conexión; - transiciones de estado; - fallos de
+persistencia; - mensajes rechazados por esquema o frecuencia; - duración
+y resultado de partidas.
+
+No registrar texto completo del chat ni palabra secreta en logs
+operativos por defecto.
+
+## 14. Despliegue
+
+Entornos: - `local`: Wrangler local, D1 local y pruebas. - `preview`:
+entorno de validación separado, si la configuración disponible lo
+permite. - `production`: Worker, Durable Object y D1 de producción.
+
+No compartir datos de pruebas con producción. Mantener migraciones SQL
+versionadas.
+
+## 15. Plan de costos y límites
+
+La arquitectura apunta a utilizar los planes gratuitos de Cloudflare,
+pero no se garantiza operación gratuita ilimitada. Los límites,
+condiciones y precios pueden cambiar.
+
+Antes de publicar: - Revisar los límites vigentes de Workers, Durable
+Objects y D1. - Configurar alertas y límites de gasto cuando la
+cuenta/plan lo permita. - Medir mensajes WebSocket por jugador y por
+minuto. - Medir duración activa de Durable Objects. - Medir filas
+leídas/escritas de D1. - Definir comportamiento cuando se alcanza una
+cuota: rechazar nuevas salas, informar al usuario y preservar datos. -
+No habilitar un plan de pago sin aprobación explícita del propietario.
+
+Fuentes oficiales consultadas el 4 de diciembre de 2026: - Workers
+limits: https://developers.cloudflare.com/workers/platform/limits/ -
+Durable Objects pricing:
+https://developers.cloudflare.com/durable-objects/platform/pricing/ -
+Durable Objects limits:
+https://developers.cloudflare.com/durable-objects/platform/limits/ - D1
+pricing: https://developers.cloudflare.com/d1/platform/pricing/ - D1
+FAQ: https://developers.cloudflare.com/d1/reference/faq/
+
+Las cuotas gratuitas publicadas incluyen, entre otras, límites diarios
+de solicitudes y duración para Durable Objects y límites de filas
+leídas/escritas y almacenamiento para D1. Revisar las páginas oficiales
+antes de cada despliegue importante; no copiar cifras antiguas como
+garantía contractual.
+
+### 15.1 Límites gratuitos verificados (2026-12-04)
+
+| Recurso | Límite del plan Free |
+| --- | --- |
+| Workers / DO requests | 100.000 / día |
+| Duración de Durable Objects | 13.000 GB-s / día |
+| DO lecturas SQLite | 5.000.000 filas / día |
+| DO escrituras SQLite | 100.000 filas / día |
+| DO almacenamiento | 5 GB |
+| D1 lecturas | 5.000.000 filas / día |
+| D1 escrituras | 100.000 filas / día |
+| D1 almacenamiento | 5 GB |
+
+Solo los Durable Objects con backend SQLite están disponibles en el
+plan Free. Verificar de nuevo antes de cada despliegue.
+
+## 16. Decisiones técnicas que requieren prueba de concepto
+
+Antes de construir todo el producto, validar: 1. WebSocket con 12
+clientes simultáneos en un Durable Object. 2. Hibernación de WebSocket y
+manejo de eventos/alarmas. 3. Snapshot de Canvas y recuperación de
+secuencia. 4. Persistencia idempotente en D1. 5. Carga de CPU con
+mensajes de dibujo agrupados. 6. Comportamiento de reconexión del
+dibujante. 7. Cuotas gratuitas reales de la cuenta Cloudflare utilizada.
+
+**Estado (2026-12-04):** los puntos 1 y 2 se validaron en local con 12
+clientes simultáneos, difusión correcta y alarma del Durable Object. El
+resto sigue pendiente.
+
+## 17. Entorno de desarrollo local
+
+-   Un solo proceso: `npm run dev` (Vite + `@cloudflare/vite-plugin`)
+    sirve la SPA y ejecuta el Worker, el Durable Object y D1 en
+    `workerd` bajo `http://localhost:5173`.
+-   `npm run build` genera `dist/client` y el Worker compilado; `npm run
+    preview` lo ejecuta en `workerd` bajo `http://localhost:4173`.
+-   `wrangler types` genera `worker-configuration.d.ts`; repetir tras
+    cambiar los bindings de `wrangler.jsonc`.
+-   El estado local de D1 y del Durable Object vive en `.wrangler/state/`
+    y está ignorado por Git.
+-   Las rutas `/api/poc/*` son una prueba temporal de la Fase 0,
+    protegidas por la variable `POC_ENABLED`, y se eliminarán en la
+    Fase 1.
+-   El `database_id` de D1 es un placeholder hasta crear la base remota.
+-   En Windows, si PowerShell bloquea `npm.ps1`, usar `npm.cmd`.
+
+No asumir que el diseño es correcto hasta superar estas pruebas.

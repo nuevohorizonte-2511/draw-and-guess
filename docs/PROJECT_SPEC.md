@@ -1,0 +1,324 @@
+# Draw & Guess --- Especificación funcional del producto
+
+**Versión:** 1.0\
+**Fecha:** 4 de diciembre de 2026\
+**Estado:** Documento base para desarrollo\
+**Nombre:** Draw & Guess (provisional)
+
+## 1. Propósito
+
+Construir una aplicación web multijugador de dibujo y adivinanza,
+inspirada en la categoría de juegos de Pinturillo 2 y Skribbl.io, con
+identidad visual propia. Los participantes crean o se unen a salas
+privadas, dibujan palabras por turnos y obtienen puntos al adivinarlas.
+
+El producto debe ser accesible desde navegadores modernos de escritorio
+y móvil, sin instalación ni pago obligatorio por parte de los jugadores.
+
+## 2. Decisiones aprobadas
+
+  Área                      Decisión
+  ------------------------- -------------------------------------------------------
+  Modalidad                 Salas privadas únicamente en la primera versión
+  Capacidad                 8 a 12 jugadores por sala
+  Estilo                    Moderno, colorido y responsive
+  Alcance                   Producto funcional completo por entregas
+  Equipos                   Modo opcional de dos equipos
+  Ranking                   Ranking global persistente
+  Avatares                  Catálogo prediseñado; sin subir imágenes inicialmente
+  Palabras                  Banco general y palabras personalizadas por sala
+  Identidad                 Invitados sin registro obligatorio
+  Idioma inicial            Español
+  Despliegue objetivo       Cloudflare
+  Repositorio               Un único repositorio Git
+  Asistente de desarrollo   OpenCode
+
+## 3. Objetivos del producto
+
+1.  Permitir crear una sala privada y compartirla mediante
+    código/enlace.
+2.  Permitir que entre 8 y 12 jugadores participen simultáneamente.
+3.  Sincronizar trazos de dibujo y eventos de juego en tiempo real.
+4.  Controlar desde el servidor los turnos, el tiempo, la palabra
+    secreta y la puntuación.
+5.  Permitir partidas individuales y por equipos.
+6.  Admitir palabras personalizadas por sala.
+7.  Mantener perfiles de invitado, estadísticas e historial de
+    resultados.
+8.  Ofrecer ranking global basado en partidas válidas.
+9.  Mantener la operación dentro de los límites gratuitos mientras el
+    uso lo permita, sin prometer gratuidad ilimitada.
+
+## 4. Fuera del alcance inicial
+
+-   Salas públicas o emparejamiento automático.
+-   Chat de voz o videollamada.
+-   Aplicaciones nativas para Android/iOS.
+-   Subida de imágenes de avatar.
+-   Mensajes privados entre usuarios.
+-   Mercado de cosméticos o pagos.
+-   Moderación automatizada avanzada.
+-   Torneos programados y temporadas competitivas.
+-   Inicio de sesión social obligatorio.
+
+Estas funciones podrán evaluarse en versiones futuras, sin comprometer
+la arquitectura inicial.
+
+## 5. Tipos de usuario y permisos
+
+### 5.1 Invitado
+
+-   Accede con un nombre y avatar.
+-   Puede crear o unirse a una sala.
+-   Puede dibujar cuando el servidor le asigna el turno.
+-   Puede enviar respuestas en el chat.
+-   Puede consultar su perfil y ranking.
+-   No puede modificar puntuaciones ni reglas de la sala.
+
+### 5.2 Anfitrión
+
+Además de las capacidades de invitado: - Crea la sala. - Configura las
+reglas antes de iniciar. - Inicia la partida. - Expulsa participantes. -
+Asigna equipos o permite asignación automática. - Administra las
+palabras personalizadas. - Puede cerrar la sala.
+
+El anfitrión no obtiene privilegios para alterar resultados ni revelar
+la palabra secreta.
+
+### 5.3 Servidor
+
+Es la autoridad final: - Valida identidad, sala y permisos. - Controla
+la máquina de estados. - Controla el temporizador. - Elige y protege la
+palabra secreta. - Valida respuestas. - Calcula puntuaciones. - Persiste
+resultados. - Controla límites de mensajes y acciones.
+
+## 6. Flujos funcionales
+
+### 6.1 Inicio y perfil de invitado
+
+1.  El usuario abre la aplicación.
+2.  Introduce un nombre visible.
+3.  Selecciona un avatar prediseñado.
+4.  El cliente obtiene o reutiliza una identidad de invitado.
+5.  El servidor valida el nombre y emite una credencial de sesión.
+6.  El usuario llega al inicio del juego.
+
+La identidad no debe depender únicamente de un nombre visible. Los
+nombres pueden repetirse; el identificador interno será único.
+
+**Limitación aceptada:** si el usuario borra los datos del navegador o
+cambia de dispositivo, no se garantiza recuperar el perfil. La
+vinculación de cuentas queda para una versión posterior.
+
+### 6.2 Crear sala
+
+1.  El anfitrión solicita crear una sala.
+2.  El servidor genera un código aleatorio no predecible de seis
+    caracteres, evitando caracteres confusos.
+3.  Se crea una instancia de sala.
+4.  El creador queda registrado como anfitrión.
+5.  Se devuelve el código y el enlace de invitación.
+6.  La sala queda en estado `WAITING`.
+
+El código no sustituye la autorización: cada acción debe validar que el
+jugador pertenece a la sala.
+
+### 6.3 Unirse a sala
+
+1.  El usuario introduce el código o abre el enlace.
+2.  El servidor comprueba que la sala existe, está abierta y no alcanzó
+    el límite.
+3.  Comprueba que el jugador no está duplicado en la sala.
+4.  Añade al participante y notifica a los demás.
+5.  El nuevo jugador recibe el estado público actual de la sala.
+
+No se permitirá entrar a mitad de una partida en la primera versión. Si
+se decide permitir espectadores posteriormente, se añadirá como rol
+separado.
+
+### 6.4 Lobby
+
+El lobby muestra: - Código y botón para copiar invitación. - Lista de
+participantes y estado de conexión. - Avatar y nombre. - Indicador de
+anfitrión. - Configuración de partida. - Equipos, si están activados. -
+Botón de iniciar visible solo para el anfitrión. - Mensajes de
+validación cuando no se cumplan las condiciones.
+
+La partida solo podrá iniciar con al menos 2 participantes; el objetivo
+operativo es 8--12. Se recomienda que el anfitrión pueda iniciar con
+menos de 8 para pruebas privadas.
+
+### 6.5 Configuración de partida
+
+Valores iniciales sugeridos, ajustables en lobby: - Rondas: 3, 5 o 7. -
+Tiempo por turno: 60, 80 o 100 segundos. - Opciones de palabra: 3. -
+Dificultad: fácil, normal o difícil. - Modo: individual o equipos. -
+Equipos: dos equipos equilibrados. - Categorías: selección múltiple. -
+Palabras personalizadas: activadas o desactivadas. - Proporción de
+palabras personalizadas: configurable entre 0 % y 100 %.
+
+El servidor debe validar todos los valores permitidos. No confiar en los
+valores enviados por el navegador.
+
+### 6.6 Selección de palabra
+
+1.  El servidor determina el dibujante según el orden de turnos.
+2.  El servidor selecciona las opciones disponibles.
+3.  Solo el dibujante recibe las palabras completas.
+4.  Los demás reciben la longitud y las pistas públicas permitidas.
+5.  Si el dibujante no elige dentro del plazo, el servidor selecciona
+    una opción automáticamente.
+
+La palabra y sus variantes aceptadas nunca se enviarán a los clientes
+que adivinan.
+
+### 6.7 Dibujo
+
+Herramientas iniciales: - Lápiz. - Borrador. - Selector de color. -
+Grosor del trazo. - Deshacer último trazo propio (si la política de
+sincronización lo permite). - Limpiar lienzo (acción validada por
+servidor). - Indicador de palabra y temporizador.
+
+El Canvas tendrá coordenadas normalizadas respecto a un lienzo lógico
+para que los trazos se reproduzcan correctamente en distintas
+dimensiones de pantalla.
+
+El servidor aceptará eventos de dibujo únicamente del dibujante activo.
+Los lotes tendrán límites de tamaño, cantidad de puntos y frecuencia.
+
+### 6.8 Chat y respuestas
+
+-   El chat permite enviar respuestas y mensajes breves.
+-   Las respuestas se normalizan en el servidor.
+-   Se comparan con la palabra y sus alias autorizados.
+-   Se toleran diferencias de mayúsculas, espacios repetidos y tildes
+    cuando la configuración lo permita.
+-   No se deben aceptar coincidencias aproximadas demasiado permisivas.
+-   Una respuesta correcta se registra una sola vez por jugador y turno.
+-   Los jugadores que ya acertaron no pueden seguir enviando respuestas
+    para puntuar en ese turno.
+-   El dibujante no puede adivinar su propia palabra.
+-   El chat no debe revelar la respuesta antes de que se cierre la
+    ronda.
+
+Se recomienda separar mensajes de chat normales y eventos de respuesta
+para facilitar la moderación y el control de puntuación.
+
+### 6.9 Pistas
+
+-   Mostrar inicialmente la cantidad de letras.
+-   Revelar letras de forma gradual según hitos de tiempo.
+-   No revelar todas las letras antes de que termine el turno.
+-   La política de espacios, guiones y palabras compuestas debe
+    definirse en el módulo de palabras.
+
+### 6.10 Puntuación inicial
+
+Valores de partida para pruebas, sujetos a balance: - Primer acierto:
+100 puntos. - Segundo acierto: 80 puntos. - Tercer acierto: 60 puntos. -
+Aciertos posteriores: 40 puntos. - Dibujante si al menos una persona
+acierta: 50 puntos. - Dibujante si todos los adivinadores aciertan: 100
+puntos.
+
+Reglas: - Cada jugador puede recibir puntos por acertar una sola vez por
+turno. - Los puntos se calculan exclusivamente en el servidor. - El modo
+equipos suma los puntos individuales válidos al equipo
+correspondiente. - Los puntos del dibujante no deben duplicarse por cada
+acierto. - El servidor registra un resumen inmutable de la ronda.
+
+### 6.11 Modo equipos
+
+-   Dos equipos.
+-   Asignación automática equilibrada o manual por el anfitrión.
+-   No se permite iniciar con equipos vacíos.
+-   Se alternan dibujantes respetando la rotación de participantes.
+-   Los puntos individuales se agregan al acumulado del equipo.
+-   El resultado final muestra clasificación individual y de equipos.
+
+La regla exacta de rotación debe garantizar oportunidades comparables
+para ambos equipos. Se documentará y probará antes de considerarla
+definitiva.
+
+### 6.12 Palabras personalizadas
+
+El anfitrión puede: - Añadir una palabra. - Pegar una lista separada por
+líneas o comas. - Eliminar palabras antes de iniciar. - Activar o
+desactivar el conjunto. - Elegir si se mezclan con palabras generales.
+
+Validaciones: - Longitud mínima y máxima. - Eliminar espacios al inicio
+y al final. - Rechazar duplicados tras normalización. - Limitar cantidad
+de palabras por sala. - Rechazar contenido ofensivo o datos personales
+evidentes mediante controles básicos y reportes. - No aceptar HTML ni
+ejecutar contenido introducido por usuarios. - Las palabras de la sala
+no se comparten con otras salas.
+
+### 6.13 Fin de ronda y partida
+
+Al terminar un turno: 1. El servidor detiene la recepción de respuestas
+y trazos. 2. Revela la palabra a todos. 3. Calcula y publica el resumen
+de ronda. 4. Actualiza los marcadores. 5. Pasa al siguiente turno o
+ronda. 6. Al completar la partida, genera el resultado final. 7.
+Persiste el resultado en D1 una sola vez. 8. Actualiza estadísticas y
+ranking mediante una operación idempotente.
+
+El anfitrión podrá cancelar una partida. Las partidas canceladas no se
+contabilizan en ranking.
+
+### 6.14 Ranking
+
+Clasificaciones iniciales: - Puntos acumulados. - Victorias. - Partidas
+finalizadas. - Porcentaje de aciertos.
+
+Se debe evitar premiar el abandono o la creación repetida de partidas
+artificiales. El ranking solo considera partidas que cumplen reglas
+mínimas de validez. Se deben definir umbrales de participantes y
+duración antes del lanzamiento público.
+
+## 7. Requisitos no funcionales
+
+-   Responsive para escritorio, tablet y móvil.
+-   Navegadores modernos con soporte WebSocket y Canvas 2D.
+-   Interfaz en español.
+-   Tiempo del juego autoritativo en servidor.
+-   Recuperación de estado tras reconexión.
+-   Aislamiento entre salas.
+-   Validación de mensajes y límites de frecuencia.
+-   Errores visibles y comprensibles.
+-   No almacenar trazos históricos salvo necesidad explícita.
+-   No registrar la palabra secreta en logs de cliente.
+-   Accesibilidad básica: contraste, foco visible, etiquetas y controles
+    táctiles.
+-   Telemetría mínima sin datos personales innecesarios.
+
+## 8. Criterios de aceptación global
+
+El producto no se considera listo hasta que: 1. 12 participantes puedan
+completar una partida de prueba. 2. Un jugador número 13 sea rechazado
+correctamente. 3. Los trazos se sincronicen en orden razonable y sin
+duplicaciones. 4. La palabra secreta no se filtre a clientes
+adivinadores. 5. Los puntos se calculen únicamente en servidor. 6. La
+desconexión y reconexión recuperen el estado permitido. 7. El modo
+equipos calcule correctamente el total. 8. Las palabras personalizadas
+queden aisladas por sala. 9. El ranking no acepte dos veces el mismo
+resultado. 10. Se prueben límites de uso y errores del plan gratuito.
+
+## 9. Riesgos y decisiones pendientes
+
+-   La gratuidad depende de límites de proveedores y puede cambiar.
+-   La identidad de invitado no garantiza recuperación entre
+    dispositivos.
+-   El ranking público puede ser manipulado mediante cuentas múltiples;
+    se requiere mitigación y no prometer resistencia absoluta al fraude.
+-   La moderación de nombres y palabras necesita reglas claras.
+-   El rendimiento de WebSocket depende de frecuencia y tamaño de
+    mensajes.
+-   La rotación de dibujantes en modo equipos requiere pruebas de
+    equidad.
+-   La disponibilidad del servicio no equivale a SLA empresarial.
+
+## 10. Principio de desarrollo
+
+Implementar por fases verticales: cada fase debe entregar una
+funcionalidad comprobable de extremo a extremo. No crear pantallas
+desconectadas del backend ni simular funcionalidades como si estuvieran
+terminadas.

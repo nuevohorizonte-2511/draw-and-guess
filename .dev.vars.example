@@ -1,0 +1,4 @@
+# Secretos locales para `wrangler dev` (nunca versionar).
+# La Fase 0 no requiere secretos. En la Fase 1 se añadirá aquí el secreto
+# de firma de sesión de invitado, por ejemplo:
+# SESSION_SIGNING_SECRET=valor-de-desarrollo

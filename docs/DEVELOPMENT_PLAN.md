@@ -1,0 +1,210 @@
+# Draw & Guess --- Plan de desarrollo y control de calidad
+
+**Versión:** 1.0\
+**Fecha:** 4 de diciembre de 2026
+
+## 1. Estrategia
+
+Desarrollar una plataforma completa por entregas verticales. Cada fase
+debe terminar con una funcionalidad ejecutable y verificable. No avanzar
+basándose únicamente en que OpenCode haya generado archivos.
+
+## 2. Fases
+
+### Fase 0 --- Preparación y prueba de arquitectura
+
+Entregables: - Repositorio Git. - Proyecto React + TypeScript + Vite. -
+Worker mínimo. - Durable Object SQLite. - D1 local y remoto. - WebSocket
+de prueba con dos navegadores. - Configuración local/producción.
+
+Criterios: - Frontend y Worker se ejecutan localmente. - Se abre
+WebSocket. - Dos clientes intercambian mensajes. - Una sala conserva
+estado mínimo tras reinicio. - D1 ejecuta una migración.
+
+No iniciar el desarrollo completo hasta validar esta prueba.
+
+**Estado (2026-12-04):** verificada en local con evidencia. El D1 remoto
+queda pendiente por decisión del propietario; el resto de criterios se
+cumple. Ver `README.md`.
+
+### Fase 1 --- Perfiles y salas privadas
+
+Entregables: - Perfil de invitado. - Catálogo de avatares. - Crear
+sala. - Código de seis caracteres. - Unirse por código/enlace. -
+Lobby. - Capacidad máxima 12. - Rol anfitrión. - Expulsión y
+transferencia de anfitrión.
+
+Criterios: - 12 jugadores pueden entrar. - El jugador 13 es rechazado. -
+Una persona ajena no puede ejecutar acciones de anfitrión. - Dos salas
+funcionan aisladas.
+
+### Fase 2 --- Motor Canvas y WebSocket
+
+Entregables: - Canvas lógico. - Pincel. - Colores. - Grosor. -
+Borrador. - Limpiar. - Lotes de puntos. - Secuencia de trazos. -
+Snapshot y recuperación. - Reconexión.
+
+Criterios: - Todos ven el mismo dibujo. - No se aceptan trazos de
+no-dibujantes. - No se aceptan trazos fuera de límites. - La reconexión
+recupera el lienzo. - No se transmiten imágenes completas en cada
+movimiento.
+
+### Fase 3 --- Partida individual
+
+Entregables: - Estados de partida. - Selección de palabra. -
+Temporizador servidor. - Chat. - Respuestas. - Pistas. - Puntuación. -
+Cambio de turnos. - Resultados de ronda.
+
+Criterios: - La palabra secreta no se entrega a adivinadores. - El
+servidor finaliza el turno aunque el cliente no envíe nada. - Cada
+jugador puntúa una vez por turno. - El dibujante no puede responder. -
+Las transiciones inválidas son rechazadas.
+
+### Fase 4 --- Equipos y palabras personalizadas
+
+Entregables: - Modo equipos. - Dos equipos. - Asignación automática y
+manual. - Puntuación de equipos. - Banco de palabras. - Categorías. -
+Dificultad. - Palabras personalizadas. - Importación por texto.
+
+Criterios: - Equipos equilibrados cuando sea posible. - No iniciar con
+equipo vacío. - Palabras personalizadas aisladas por sala. - Duplicados
+normalizados rechazados. - Configuración validada en servidor.
+
+### Fase 5 --- Perfiles, historial y ranking
+
+Entregables: - Persistencia de partidas. - Estadísticas. - Historial. -
+Ranking paginado. - Orden por puntos y victorias. - Prevención de
+resultados duplicados. - Reglas mínimas de validez.
+
+Criterios: - Partidas canceladas no cuentan. - Reintentar una
+persistencia no duplica puntos. - El ranking coincide con los resultados
+registrados. - No se permite modificar estadísticas desde el navegador.
+
+### Fase 6 --- UX, sonido y accesibilidad
+
+Entregables: - Diseño responsive. - Animaciones moderadas. - Indicadores
+de conexión. - Efectos de acierto y resultados. - Controles táctiles. -
+Estados vacíos y errores. - Accesibilidad básica.
+
+Criterios: - Se puede jugar en móvil y escritorio. - Los controles
+principales son accesibles por teclado cuando aplique. - Los sonidos
+pueden silenciarse. - La interfaz comunica desconexiones y errores.
+
+### Fase 7 --- Seguridad, rendimiento y publicación
+
+Entregables: - Pruebas de carga. - Pruebas con 12 clientes. - Rate
+limits. - Validación de mensajes. - Revisión de secretos. - Migraciones
+de producción. - Dominio/subdominio de Cloudflare. - Documentación
+operativa.
+
+Criterios: - Prueba completa de partida con 12 participantes. - Prueba
+de desconexión y reconexión. - No hay filtración de palabra secreta. -
+Uso de recursos medido. - No se activa facturación sin autorización del
+propietario.
+
+## 3. Orden de trabajo por tickets
+
+Prioridad alta: 1. Inicializar repo y toolchain. 2. Crear Worker y
+Durable Object. 3. Crear D1 y migración inicial. 4. Probar WebSocket. 5.
+Crear identidad de invitado. 6. Crear sala y lobby. 7. Implementar
+Canvas y eventos de dibujo. 8. Implementar máquina de estados. 9.
+Implementar selección y validación de palabras. 10. Implementar
+puntuación. 11. Implementar modo equipos. 12. Implementar palabras
+personalizadas. 13. Persistir resultados. 14. Implementar ranking. 15.
+Pruebas y despliegue.
+
+## 4. Estrategia de pruebas
+
+### Unitarias
+
+-   Normalización de respuestas.
+-   Cálculo de puntos.
+-   Selección de turnos.
+-   Transiciones de estado.
+-   Validación de configuración.
+-   Asignación de equipos.
+-   Generación de código de sala.
+
+### Integración
+
+-   Crear sala.
+-   Unirse y salir.
+-   Rechazar jugador 13.
+-   Conexión WebSocket.
+-   Validación de rol.
+-   Persistencia de resultados.
+-   Idempotencia.
+
+### Multijugador
+
+-   8, 10 y 12 clientes.
+-   Dos salas concurrentes.
+-   Dibujo continuo.
+-   Varios aciertos simultáneos.
+-   Desconexión del dibujante.
+-   Desconexión del anfitrión.
+-   Reconexión.
+-   Finalización por tiempo.
+
+### Seguridad
+
+-   Enviar trazo como no-dibujante.
+-   Enviar puntuación falsificada.
+-   Enviar palabra secreta desde cliente.
+-   Intentar iniciar partida como invitado.
+-   Reutilizar requestId.
+-   Enviar mensaje enorme.
+-   Exceder frecuencia de mensajes.
+-   Enumerar códigos de sala.
+
+## 5. Definition of Done
+
+Una tarea se considera terminada cuando: - El comportamiento está
+implementado. - El servidor valida las reglas críticas. - Hay pruebas
+relevantes. - No rompe funcionalidades existentes. - Los errores se
+manejan. - Se revisó el diff. - Se actualizó la documentación si cambió
+un contrato. - Se ejecutaron build y tests. - Se creó un commit con
+mensaje claro.
+
+## 6. Uso de OpenCode
+
+Trabajar en tareas pequeñas: 1. Leer `AGENTS.md` y documentos de
+`docs/`. 2. Revisar el estado actual del repositorio. 3. Proponer plan
+breve antes de cambios grandes. 4. Modificar solo los módulos
+necesarios. 5. Ejecutar pruebas y build. 6. Explicar archivos
+modificados y resultados. 7. No borrar ni reescribir archivos existentes
+sin justificación. 8. No introducir dependencias sin explicar su
+necesidad. 9. No simular backend ni datos como funcionalidad final. 10.
+No avanzar a la siguiente fase si fallan criterios de aceptación.
+
+## 7. Git
+
+-   Rama `main`: versiones estables.
+-   Rama de trabajo: `develop` o ramas cortas por funcionalidad, según
+    tamaño del equipo.
+-   Commits pequeños y descriptivos.
+-   No subir secretos, `.dev.vars`, tokens ni credenciales.
+-   Etiquetar hitos estables.
+
+Ejemplos: - `chore: initialize React and Worker` -
+`feat: create private rooms` - `feat: synchronize drawing strokes` -
+`feat: validate guesses on server` -
+`test: cover room capacity and reconnection`
+
+## 8. Despliegue y operación
+
+-   Mantener recursos locales separados de producción.
+-   Versionar migraciones D1.
+-   Probar migraciones sobre base local y preview antes de producción.
+-   No ejecutar comandos destructivos sin respaldo y confirmación.
+-   Revisar cuotas y consumo.
+-   Definir limpieza de salas inactivas.
+-   Mantener política de retención para historial.
+-   Documentar cómo volver a la última versión estable.
+
+## 9. Riesgos de calendario
+
+No fijar una duración rígida antes de la prueba técnica inicial. La
+complejidad principal está en la consistencia de la partida,
+sincronización Canvas, reconexión y seguridad. Estimar cada fase después
+de cerrar sus pruebas de concepto.
