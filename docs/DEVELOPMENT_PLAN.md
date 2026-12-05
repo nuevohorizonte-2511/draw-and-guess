@@ -24,8 +24,8 @@ estado mínimo tras reinicio. - D1 ejecuta una migración.
 No iniciar el desarrollo completo hasta validar esta prueba.
 
 **Estado (2026-12-04):** verificada en local con evidencia. El D1 remoto
-queda pendiente por decisión del propietario; el resto de criterios se
-cumple. Ver `README.md`.
+fue creado y migrado el 2026-12-05. La hibernación real del Durable
+Object queda pendiente de un despliegue de preview. Ver `README.md`.
 
 ### Fase 1 --- Perfiles y salas privadas
 

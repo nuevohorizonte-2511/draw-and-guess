@@ -401,7 +401,8 @@ resto sigue pendiente.
 -   Las rutas `/api/poc/*` son una prueba temporal de la Fase 0,
     protegidas por la variable `POC_ENABLED`, y se eliminarán en la
     Fase 1.
--   El `database_id` de D1 es un placeholder hasta crear la base remota.
+-   El `database_id` de D1 corresponde a la base remota
+    `draw-and-guess-db` (región ENAM), migrada con `0001_init.sql`.
 -   En Windows, si PowerShell bloquea `npm.ps1`, usar `npm.cmd`.
 
 No asumir que el diseño es correcto hasta superar estas pruebas.

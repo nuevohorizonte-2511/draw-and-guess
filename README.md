@@ -5,8 +5,8 @@ Juego web privado multijugador de dibujo y adivinanza.
 ## Estado
 
 **Fase 0 verificada en local.** El repositorio contiene la base React + TypeScript + Vite, el
-Worker, un Durable Object con SQLite, D1 local y una prueba técnica de WebSocket. La lógica del
-juego todavía no está implementada.
+Worker, un Durable Object con SQLite, D1 local y remoto, y una prueba técnica de WebSocket. La
+lógica del juego todavía no está implementada.
 
 - Fase 0: entorno y prueba de arquitectura — verificada en local.
 - Fase 1: perfiles y salas privadas — siguiente.
@@ -46,6 +46,8 @@ cuando cambien los bindings.
 | `npm.cmd test` | Pruebas unitarias con Vitest |
 | `npm.cmd run db:migrate:local` | Aplica migraciones D1 locales |
 | `npm.cmd run db:query:local` | Consulta `schema_meta` en D1 local |
+| `npm.cmd run db:migrate:remote` | Aplica migraciones en la D1 remota (acción real) |
+| `npm.cmd run db:query:remote` | Consulta `schema_meta` en la D1 remota |
 
 ## Prueba técnica de la Fase 0
 
@@ -58,13 +60,14 @@ La página principal es una POC temporal, no una pantalla del juego.
 5. Pulsa **Incrementar contador** y después **Leer estado persistido**.
 6. Detén el servidor, vuelve a arrancarlo y lee el estado: el contador se conserva.
 
-Resultados verificados el 2026-12-04:
+Resultados verificados:
 
 - Dos clientes intercambian mensajes.
 - 12 clientes conectados a la vez reciben la misma difusión (latencia de servidor ~8 ms).
 - El contador del Durable Object sobrevive al reinicio del servidor de desarrollo.
 - La alarma del DO se ejecuta y difunde `POC_TICK`.
-- D1 aplica `0001_init.sql` y `schema_version = 1`.
+- D1 local aplica `0001_init.sql` y `schema_version = 1`.
+- D1 remota creada en la región ENAM, migración aplicada y `schema_version = 1` verificada.
 - `vite preview` sirve el build en `workerd`.
 
 Limitaciones conocidas:
@@ -74,7 +77,7 @@ Limitaciones conocidas:
   desplegado.
 - La POC no tiene autenticación, rate limiting ni validación de rol. No debe publicarse con
   `POC_ENABLED=true`.
-- El D1 remoto no se ha creado: `database_id` es un placeholder local.
+- La D1 remota existe y está migrada, pero la POC todavía no se ha desplegado.
 
 ## Estructura
 
@@ -92,17 +95,19 @@ tests/unit/            Pruebas unitarias
 
 ## Migraciones D1
 
-Las migraciones viven en `migrations/` y se aplican en orden con
-`npm.cmd run db:migrate:local`. El `database_id` de `wrangler.jsonc` es un placeholder mientras
-no exista una base remota. No aplicar migraciones remotas sin autorización.
+Las migraciones viven en `migrations/` y se aplican en orden. En local:
+`npm.cmd run db:migrate:local`. En remoto: `npm.cmd run db:migrate:remote` (acción real sobre la
+base de la cuenta). La base remota `draw-and-guess-db` ya existe en la región ENAM y tiene
+aplicada `0001_init.sql`. Revisar cada migración antes de aplicarla en remoto.
 
 ## Despliegue
 
-El despliegue todavía no forma parte de la Fase 0. Antes de publicar hay que:
+El despliegue todavía no forma parte de la Fase 0. La D1 remota y sus migraciones ya están
+listas. Antes de publicar hay que:
 
-1. Crear la D1 remota y sustituir `database_id`.
-2. Aplicar las migraciones con `--remote`.
-3. Poner `POC_ENABLED` a `"false"` o retirar las rutas `/api/poc/*`.
+1. Poner `POC_ENABLED` a `"false"` o retirar las rutas `/api/poc/*`.
+2. Configurar el subdominio `workers.dev` o un dominio propio.
+3. Ejecutar `npx.cmd wrangler deploy`.
 4. Revisar cuotas y límites de la cuenta.
 
 ## Documentos

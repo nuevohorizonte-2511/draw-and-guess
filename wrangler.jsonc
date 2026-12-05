@@ -31,9 +31,8 @@
     {
       "binding": "DB",
       "database_name": "draw-and-guess-db",
-      // Placeholder para desarrollo local. Sustituir por el id real de la
-      // D1 remota antes de desplegar.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // Base remota creada en la cuenta de Cloudflare (región ENAM).
+      "database_id": "14e6c0d9-ecad-471f-b8d0-3ceddadab7e8",
       "migrations_dir": "migrations"
     }
   ],
