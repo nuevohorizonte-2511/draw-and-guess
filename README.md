@@ -4,12 +4,21 @@ Juego web privado multijugador de dibujo y adivinanza.
 
 ## Estado
 
-**Fase 0 verificada en local.** El repositorio contiene la base React + TypeScript + Vite, el
-Worker, un Durable Object con SQLite, D1 local y remoto, y una prueba técnica de WebSocket. La
-lógica del juego todavía no está implementada.
+**Fase 0 verificada en local y en un preview desplegado.** El repositorio contiene la base
+React + TypeScript + Vite, el Worker, un Durable Object con SQLite, D1 local y remoto, y una
+prueba técnica de WebSocket. La lógica del juego todavía no está implementada.
 
-- Fase 0: entorno y prueba de arquitectura — verificada en local.
+- Fase 0: entorno y prueba de arquitectura — verificada, incluida la hibernación real del DO.
 - Fase 1: perfiles y salas privadas — siguiente.
+
+Preview temporal de la POC, protegido por clave:
+
+```text
+https://draw-and-guess-2511.iasdnuevohorizonte2511.workers.dev
+```
+
+La clave vive en el secreto `POC_ACCESS_KEY` (no está en el repositorio) y se introduce en la
+pantalla o con `?key=…`. La POC se retira en la Fase 1.
 
 ## Requisitos
 
@@ -28,12 +37,14 @@ ejecución del sistema.
 
 ```powershell
 npm.cmd install
+Copy-Item .dev.vars.example .dev.vars
 npm.cmd run cf-typegen
 npm.cmd run db:migrate:local
 ```
 
 `cf-typegen` genera `worker-configuration.d.ts` a partir de `wrangler.jsonc`. Hay que repetirlo
-cuando cambien los bindings.
+cuando cambien los bindings. `.dev.vars` es local, está ignorado por Git y contiene la clave
+`POC_ACCESS_KEY` de desarrollo (`dev-local-key`).
 
 ## Comandos
 
@@ -48,17 +59,22 @@ cuando cambien los bindings.
 | `npm.cmd run db:query:local` | Consulta `schema_meta` en D1 local |
 | `npm.cmd run db:migrate:remote` | Aplica migraciones en la D1 remota (acción real) |
 | `npm.cmd run db:query:remote` | Consulta `schema_meta` en la D1 remota |
+| `npm.cmd run deploy` | Build y despliegue del Worker (acción real) |
 
 ## Prueba técnica de la Fase 0
 
 La página principal es una POC temporal, no una pantalla del juego.
 
+Local:
+
 1. Ejecuta `npm.cmd run dev`.
 2. Abre `http://localhost:5173` en dos pestañas.
-3. Pulsa **Conectar** en ambas.
+3. Introduce la clave local `dev-local-key` (`.dev.vars`) y pulsa **Conectar**.
 4. Envía un mensaje desde una pestaña: debe aparecer en las dos.
 5. Pulsa **Incrementar contador** y después **Leer estado persistido**.
 6. Detén el servidor, vuelve a arrancarlo y lee el estado: el contador se conserva.
+
+Desplegado: abre la URL del preview con `?key=<clave>` o introduce la clave a mano.
 
 Resultados verificados:
 
@@ -69,15 +85,18 @@ Resultados verificados:
 - D1 local aplica `0001_init.sql` y `schema_version = 1`.
 - D1 remota creada en la región ENAM, migración aplicada y `schema_version = 1` verificada.
 - `vite preview` sirve el build en `workerd`.
+- **Hibernación real del DO verificada en el preview** (2026-12-05): dos WebSockets siguieron
+  abiertos durante 89 s mientras el Durable Object se evictaba y reanudaba tres veces
+  (`instanceId` distinto en cada reanudación), `clientCount` se mantuvo en 2 y los ecos y las
+  alarmas siguieron llegando después de cada evicción.
+- La POC desplegada lee la D1 remota y responde 404 sin la clave correcta.
 
 Limitaciones conocidas:
 
-- La evicción/hibernación real del DO no se puede forzar en local. Se valida el uso de la
-  Hibernation API y la persistencia por reinicio; la comprobación definitiva requiere un preview
-  desplegado.
-- La POC no tiene autenticación, rate limiting ni validación de rol. No debe publicarse con
-  `POC_ENABLED=true`.
-- La D1 remota existe y está migrada, pero la POC todavía no se ha desplegado.
+- La evicción del DO no se puede forzar en local; se comprobó en el preview con la marca
+  `instanceId`.
+- La POC no tiene autenticación, roles ni rate limiting: solo una clave compartida. No debe
+  quedarse publicada más allá de la validación de la Fase 0.
 
 ## Estructura
 
@@ -88,7 +107,7 @@ shared/                Tipos y validadores compartidos (solo DTOs públicos)
 src/                   Aplicación React
   features/poc/        Página temporal de la Fase 0
 worker/                Worker y Durable Object
-  api/                 Rutas HTTP
+  api/                 Rutas HTTP y guarda temporal de la POC
   durable-objects/     GameRoom
 tests/unit/            Pruebas unitarias
 ```
@@ -102,13 +121,19 @@ aplicada `0001_init.sql`. Revisar cada migración antes de aplicarla en remoto.
 
 ## Despliegue
 
-El despliegue todavía no forma parte de la Fase 0. La D1 remota y sus migraciones ya están
-listas. Antes de publicar hay que:
+El Worker desplegado se llama `draw-and-guess-2511` y usa
+`https://draw-and-guess-2511.iasdnuevohorizonte2511.workers.dev`. El subdominio
+`iasdnuevohorizonte2511.workers.dev` pertenece a la cuenta; `draw-and-guess.workers.dev` ya
+estaba ocupado, por eso el nombre del Worker lleva sufijo.
 
-1. Poner `POC_ENABLED` a `"false"` o retirar las rutas `/api/poc/*`.
-2. Configurar el subdominio `workers.dev` o un dominio propio.
-3. Ejecutar `npx.cmd wrangler deploy`.
-4. Revisar cuotas y límites de la cuenta.
+```powershell
+npm.cmd exec -- wrangler secret put POC_ACCESS_KEY   # primera vez o al rotar la clave
+npm.cmd run deploy
+```
+
+Sin `POC_ACCESS_KEY`, todas las rutas `/api/poc/*` responden 404: el despliegue falla cerrado.
+Antes de publicar algo más que la POC hay que retirar `/api/poc/*`, poner `POC_ENABLED` a
+`"false"` y revisar cuotas y límites de la cuenta.
 
 ## Documentos
 

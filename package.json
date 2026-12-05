@@ -16,7 +16,8 @@
     "db:migrate:local": "wrangler d1 migrations apply draw-and-guess-db --local",
     "db:query:local": "wrangler d1 execute draw-and-guess-db --local --command \"SELECT * FROM schema_meta\"",
     "db:migrate:remote": "wrangler d1 migrations apply draw-and-guess-db --remote",
-    "db:query:remote": "wrangler d1 execute draw-and-guess-db --remote --command \"SELECT * FROM schema_meta\""
+    "db:query:remote": "wrangler d1 execute draw-and-guess-db --remote --command \"SELECT * FROM schema_meta\"",
+    "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
     "react": "19.3.1",

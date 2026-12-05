@@ -12,6 +12,7 @@ interface HealthResponse {
 
 interface RoomStateResponse {
   roomId: string;
+  instanceId: string;
   clientCount: number;
   counter: number;
   alarmAt: number | null;
@@ -26,6 +27,21 @@ interface LogEntry {
 
 const DEFAULT_ROOM = "poc-demo";
 const MAX_LOG_ENTRIES = 60;
+const ACCESS_KEY_STORAGE = "dng-poc-key";
+
+/** La clave llega por `?key=` o se recupera de la sesión del navegador. */
+function readInitialAccessKey(): string {
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get("key");
+    if (fromUrl !== null && fromUrl.length > 0) {
+      window.sessionStorage.setItem(ACCESS_KEY_STORAGE, fromUrl);
+      return fromUrl;
+    }
+    return window.sessionStorage.getItem(ACCESS_KEY_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+}
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
   desconectado: "Desconectado",
@@ -40,10 +56,12 @@ function formatTime(timestamp: number): string {
 }
 
 export function PocPage() {
+  const [accessKey, setAccessKey] = useState(readInitialAccessKey);
   const [roomKey, setRoomKey] = useState(DEFAULT_ROOM);
   const [message, setMessage] = useState("hola desde la Fase 0");
   const [status, setStatus] = useState<ConnectionStatus>("desconectado");
   const [connectionId, setConnectionId] = useState<string | null>(null);
+  const [instanceId, setInstanceId] = useState<string | null>(null);
   const [clientCount, setClientCount] = useState(0);
   const [counter, setCounter] = useState<number | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -64,6 +82,7 @@ export function PocPage() {
       switch (incoming.type) {
         case "POC_WELCOME":
           setConnectionId(incoming.connectionId);
+          setInstanceId(incoming.instanceId);
           setClientCount(incoming.clientCount);
           setCounter(incoming.counter);
           appendLog(
@@ -75,6 +94,7 @@ export function PocPage() {
           appendLog(`Presencia: ${incoming.clientCount} cliente(s) conectado(s).`);
           break;
         case "POC_ECHO":
+          setInstanceId(incoming.instanceId);
           appendLog(`Eco de ${incoming.fromConnectionId.slice(0, 8)}…: ${incoming.text}`);
           break;
         case "POC_COUNTER":
@@ -93,11 +113,19 @@ export function PocPage() {
   );
 
   useEffect(() => {
+    if (accessKey.length === 0) {
+      setHealth(null);
+      return;
+    }
+
     let cancelled = false;
 
     void (async () => {
       try {
-        const response = await fetch("/api/poc/health");
+        const response = await fetch("/api/poc/health", {
+          headers: { "x-poc-key": accessKey },
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as HealthResponse;
         if (!cancelled) setHealth(data);
       } catch {
@@ -108,7 +136,7 @@ export function PocPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [accessKey]);
 
   useEffect(() => {
     return () => {
@@ -122,9 +150,16 @@ export function PocPage() {
 
   const connect = useCallback(() => {
     if (socketRef.current !== null) return;
+    if (accessKey.length === 0) {
+      appendLog("Falta la clave de acceso al preview.");
+      return;
+    }
 
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    const wsUrl = `${protocol}://${window.location.host}/api/poc/rooms/${encodeURIComponent(roomKey)}/ws`;
+    const query = new URLSearchParams({ key: accessKey });
+    const wsUrl = `${protocol}://${window.location.host}/api/poc/rooms/${encodeURIComponent(
+      roomKey,
+    )}/ws?${query.toString()}`;
 
     setStatus("conectando");
     appendLog(`Conectando a ${wsUrl}`);
@@ -162,7 +197,7 @@ export function PocPage() {
       setStatus("error");
       appendLog("Error de WebSocket.");
     });
-  }, [appendLog, handleServerMessage, roomKey]);
+  }, [appendLog, handleServerMessage, roomKey, accessKey]);
 
   const disconnect = useCallback(() => {
     socketRef.current?.close(1000, "Cierre solicitado");
@@ -189,6 +224,7 @@ export function PocPage() {
     try {
       const response = await fetch(`/api/poc/rooms/${encodeURIComponent(roomKey)}/counter`, {
         method: "POST",
+        headers: { "x-poc-key": accessKey },
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as { value: number };
@@ -197,17 +233,22 @@ export function PocPage() {
     } catch (error) {
       appendLog(`No se pudo incrementar el contador: ${String(error)}`);
     }
-  }, [appendLog, roomKey]);
+  }, [appendLog, roomKey, accessKey]);
 
   const refreshState = useCallback(async () => {
     try {
-      const response = await fetch(`/api/poc/rooms/${encodeURIComponent(roomKey)}/state`);
+      const response = await fetch(`/api/poc/rooms/${encodeURIComponent(roomKey)}/state`, {
+        headers: { "x-poc-key": accessKey },
+      });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as RoomStateResponse;
       setCounter(data.counter);
       setClientCount(data.clientCount);
+      setInstanceId(data.instanceId);
       appendLog(
-        `Estado del DO: contador=${data.counter}, clientes=${data.clientCount}, alarma=${
+        `Estado del DO: instancia=${data.instanceId.slice(0, 8)}…, contador=${data.counter}, clientes=${
+          data.clientCount
+        }, alarma=${
           data.alarmAt === null
             ? "sin programar"
             : new Date(data.alarmAt).toLocaleTimeString("es-ES")
@@ -216,9 +257,10 @@ export function PocPage() {
     } catch (error) {
       appendLog(`No se pudo leer el estado: ${String(error)}`);
     }
-  }, [appendLog, roomKey]);
+  }, [appendLog, roomKey, accessKey]);
 
   const isConnected = status === "abierto" || status === "conectando";
+  const isBlocked = accessKey.length === 0 || roomKey.trim().length === 0;
 
   return (
     <main className="page">
@@ -260,11 +302,36 @@ export function PocPage() {
             <dt>Conexión</dt>
             <dd>{connectionId === null ? "—" : `${connectionId.slice(0, 8)}…`}</dd>
           </div>
+          <div>
+            <dt>Instancia del DO</dt>
+            <dd>{instanceId === null ? "—" : `${instanceId.slice(0, 8)}…`}</dd>
+          </div>
         </dl>
       </section>
 
       <section className="panel" aria-labelledby="controls-title">
         <h2 id="controls-title">Controles</h2>
+
+        <div className="field">
+          <label htmlFor="access-key">Clave de acceso al preview</label>
+          <input
+            id="access-key"
+            type="password"
+            value={accessKey}
+            onChange={(event) => {
+              const value = event.target.value.trim();
+              setAccessKey(value);
+              window.sessionStorage.setItem(ACCESS_KEY_STORAGE, value);
+            }}
+            disabled={isConnected}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <p className="hint">
+            Temporal: protege la POC mientras siga desplegada. También puedes abrir la página con{" "}
+            <code>?key=…</code>.
+          </p>
+        </div>
 
         <div className="field">
           <label htmlFor="room-key">Sala</label>
@@ -283,7 +350,7 @@ export function PocPage() {
           <button
             type="button"
             onClick={connect}
-            disabled={isConnected || roomKey.trim().length === 0}
+            disabled={isConnected || isBlocked}
           >
             Conectar
           </button>
@@ -306,10 +373,10 @@ export function PocPage() {
           <button type="button" onClick={sendPing} disabled={status !== "abierto"}>
             Enviar mensaje
           </button>
-          <button type="button" onClick={incrementCounter} disabled={roomKey.trim().length === 0}>
+          <button type="button" onClick={incrementCounter} disabled={isBlocked}>
             Incrementar contador
           </button>
-          <button type="button" onClick={refreshState} disabled={roomKey.trim().length === 0}>
+          <button type="button" onClick={refreshState} disabled={isBlocked}>
             Leer estado persistido
           </button>
         </div>

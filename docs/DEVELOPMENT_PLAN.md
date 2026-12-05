@@ -23,9 +23,9 @@ estado mínimo tras reinicio. - D1 ejecuta una migración.
 
 No iniciar el desarrollo completo hasta validar esta prueba.
 
-**Estado (2026-12-04):** verificada en local con evidencia. El D1 remoto
-fue creado y migrado el 2026-12-05. La hibernación real del Durable
-Object queda pendiente de un despliegue de preview. Ver `README.md`.
+**Estado (2026-12-05):** verificada en local y en el preview desplegado,
+incluida la hibernación real del Durable Object. El D1 remoto fue creado
+y migrado el 2026-12-05. Ver `README.md`.
 
 ### Fase 1 --- Perfiles y salas privadas
 

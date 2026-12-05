@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "draw-and-guess",
+  "name": "draw-and-guess-2511",
   "main": "./worker/index.ts",
   "compatibility_date": "2026-12-04",
   "upload_source_maps": true,
@@ -11,6 +11,7 @@
   "vars": {
     // Prueba técnica de la Fase 0. Poner en "false" o retirar las rutas
     // /api/poc/* antes de desplegar a producción.
+    // Además exige el secreto POC_ACCESS_KEY; sin él la POC responde 404.
     "POC_ENABLED": "true"
   },
   "durable_objects": {

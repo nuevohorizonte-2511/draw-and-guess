@@ -383,9 +383,12 @@ secuencia. 4. Persistencia idempotente en D1. 5. Carga de CPU con
 mensajes de dibujo agrupados. 6. Comportamiento de reconexión del
 dibujante. 7. Cuotas gratuitas reales de la cuenta Cloudflare utilizada.
 
-**Estado (2026-12-04):** los puntos 1 y 2 se validaron en local con 12
-clientes simultáneos, difusión correcta y alarma del Durable Object. El
-resto sigue pendiente.
+**Estado (2026-12-05):** los puntos 1 y 2 están validados en local y en
+el preview desplegado. En local: 12 clientes simultáneos, difusión
+correcta y alarma. En el preview: dos WebSockets permanecieron abiertos
+89 s mientras el Durable Object se evictaba y reanudaba tres veces
+(`instanceId` distinto), con `clientCount` estable en 2, ecos y alarmas
+funcionando tras cada evicción. El resto sigue pendiente.
 
 ## 17. Entorno de desarrollo local
 
@@ -399,10 +402,26 @@ resto sigue pendiente.
 -   El estado local de D1 y del Durable Object vive en `.wrangler/state/`
     y está ignorado por Git.
 -   Las rutas `/api/poc/*` son una prueba temporal de la Fase 0,
-    protegidas por la variable `POC_ENABLED`, y se eliminarán en la
+    protegidas por la variable `POC_ENABLED` y por el secreto
+    `POC_ACCESS_KEY` (sin él responden 404), y se eliminarán en la
     Fase 1.
 -   El `database_id` de D1 corresponde a la base remota
     `draw-and-guess-db` (región ENAM), migrada con `0001_init.sql`.
 -   En Windows, si PowerShell bloquea `npm.ps1`, usar `npm.cmd`.
+
+### 17.1 Preview desplegado (temporal)
+
+-   Worker `draw-and-guess-2511` en
+    `https://draw-and-guess-2511.iasdnuevohorizonte2511.workers.dev`.
+    El subdominio pertenece a la cuenta; el nombre del Worker lleva
+    sufijo porque `draw-and-guess.workers.dev` estaba ocupado.
+-   `POC_ACCESS_KEY` se configura con `wrangler secret put` y no se
+    versiona. En local se usa `.dev.vars`.
+-   La clave puede ir en `?key=` (WebSocket del navegador) o en la
+    cabecera `x-poc-key` (HTTP). No es un mecanismo de autenticación de
+    juego: solo evita que la POC quede abierta.
+-   El Durable Object de la POC se evicta y reanuda correctamente con la
+    Hibernation API; verificado con dos WebSockets y tres instancias
+    distintas en 89 s.
 
 No asumir que el diseño es correcto hasta superar estas pruebas.

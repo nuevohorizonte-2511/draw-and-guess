@@ -1,4 +1,9 @@
-# Secretos locales para `wrangler dev` (nunca versionar).
-# La Fase 0 no requiere secretos. En la Fase 1 se añadirá aquí el secreto
-# de firma de sesión de invitado, por ejemplo:
+# Secretos locales para `wrangler dev` / `vite` (nunca versionar).
+#
+# Clave temporal de la POC de la Fase 0. Debe coincidir con la que se
+# introduzca en la pantalla de la POC. En remoto se configura como secreto:
+#   wrangler secret put POC_ACCESS_KEY
+POC_ACCESS_KEY=dev-local-key
+
+# En la Fase 1 se añadirá aquí el secreto de firma de sesión de invitado:
 # SESSION_SIGNING_SECRET=valor-de-desarrollo

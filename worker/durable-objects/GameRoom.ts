@@ -24,6 +24,13 @@ const ALARM_INTERVAL_MS = 30_000;
  * mientras la sala permanece inactiva.
  */
 export class GameRoom extends DurableObject<Env> {
+  /**
+   * Identificador de esta instancia en memoria. La POC lo expone para
+   * comprobar que el objeto se evicta y se reanuda conservando los
+   * WebSockets (Hibernation API).
+   */
+  private readonly instanceId = crypto.randomUUID();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -72,6 +79,7 @@ export class GameRoom extends DurableObject<Env> {
       type: "POC_ECHO",
       version: POC_PROTOCOL_VERSION,
       fromConnectionId: attachment?.connectionId ?? "desconocido",
+      instanceId: this.instanceId,
       text: parsed.message.text,
       serverTime: Date.now(),
     });
@@ -127,6 +135,7 @@ export class GameRoom extends DurableObject<Env> {
       type: "POC_WELCOME",
       version: POC_PROTOCOL_VERSION,
       connectionId,
+      instanceId: this.instanceId,
       roomId: this.ctx.id.toString(),
       clientCount: this.ctx.getWebSockets().length,
       counter: this.readCounter(),
@@ -141,6 +150,7 @@ export class GameRoom extends DurableObject<Env> {
   private async handleState(): Promise<Response> {
     return Response.json({
       roomId: this.ctx.id.toString(),
+      instanceId: this.instanceId,
       clientCount: this.ctx.getWebSockets().length,
       counter: this.readCounter(),
       alarmAt: await this.ctx.storage.getAlarm(),

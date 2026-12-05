@@ -29,6 +29,8 @@ export type PocServerMessage =
       type: "POC_WELCOME";
       version: 1;
       connectionId: string;
+      /** Identificador de la instancia del DO. Cambia si el objeto se evicta. */
+      instanceId: string;
       roomId: string;
       clientCount: number;
       counter: number;
@@ -38,6 +40,7 @@ export type PocServerMessage =
       type: "POC_ECHO";
       version: 1;
       fromConnectionId: string;
+      instanceId: string;
       text: string;
       serverTime: number;
     }
