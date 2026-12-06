@@ -1,36 +1,68 @@
-import { isPocAccessAllowed } from "./api/poc-access";
-import { handlePocRequest } from "./api/poc";
+import { handleCreateRoom, handleRoomLookup, handleRoomSocket } from "./api/rooms";
+import { handleAvatars, handleSession } from "./api/session";
+import { errorResponse, jsonResponse } from "./http";
 
 export { GameRoom } from "./durable-objects/GameRoom";
 
-/**
- * La clave puede viajar en `?key=` (necesario para el WebSocket del
- * navegador) o en la cabecera `x-poc-key` (peticiones HTTP).
- */
-function readProvidedKey(request: Request, url: URL): string | null {
-  const fromQuery = url.searchParams.get("key");
-  if (fromQuery !== null && fromQuery.length > 0) return fromQuery;
-  const fromHeader = request.headers.get("x-poc-key");
-  if (fromHeader !== null && fromHeader.length > 0) return fromHeader;
-  return null;
+const ROOM_PATH = /^\/api\/rooms\/([^/]+)(\/ws)?$/;
+
+async function handleHealth(env: Env): Promise<Response> {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM schema_meta WHERE key = ?")
+      .bind("schema_version")
+      .first<{ value: string }>();
+
+    return jsonResponse({ ok: true, schemaVersion: row?.value ?? null, serverTime: Date.now() });
+  } catch (error) {
+    console.error("Health check failed", error);
+    return jsonResponse({ ok: false, schemaVersion: null }, { status: 503 });
+  }
 }
 
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
+    const { pathname } = url;
 
-    if (url.pathname.startsWith("/api/poc/")) {
-      // Se responde 404 en todos los casos para no revelar que la ruta existe.
-      if (env.POC_ENABLED !== "true") {
-        return Response.json({ error: "NOT_FOUND" }, { status: 404 });
-      }
-      const provided = readProvidedKey(request, url);
-      if (!isPocAccessAllowed(provided, env.POC_ACCESS_KEY)) {
-        return Response.json({ error: "NOT_FOUND" }, { status: 404 });
-      }
-      return handlePocRequest(request, env);
+    if (!pathname.startsWith("/api/")) {
+      return errorResponse(404, "NOT_FOUND", "Ruta no encontrada.");
     }
 
-    return Response.json({ error: "NOT_FOUND" }, { status: 404 });
+    if (pathname === "/api/health") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "METHOD_NOT_ALLOWED", "Método no permitido.");
+      }
+      return handleHealth(env);
+    }
+
+    if (pathname === "/api/avatars") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "METHOD_NOT_ALLOWED", "Método no permitido.");
+      }
+      return handleAvatars();
+    }
+
+    if (pathname === "/api/session") {
+      return handleSession(request, env);
+    }
+
+    if (pathname === "/api/rooms") {
+      return handleCreateRoom(request, env);
+    }
+
+    const match = ROOM_PATH.exec(pathname);
+    if (match !== null) {
+      let rawCode: string;
+      try {
+        rawCode = decodeURIComponent(match[1] ?? "");
+      } catch {
+        return errorResponse(404, "ROOM_NOT_FOUND", "Esa sala no existe o ya está cerrada.");
+      }
+      return match[2] === "/ws"
+        ? handleRoomSocket(request, env, rawCode)
+        : handleRoomLookup(request, env, rawCode);
+    }
+
+    return errorResponse(404, "NOT_FOUND", "Ruta no encontrada.");
   },
 } satisfies ExportedHandler<Env>;

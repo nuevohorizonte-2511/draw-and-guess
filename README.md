@@ -4,21 +4,34 @@ Juego web privado multijugador de dibujo y adivinanza.
 
 ## Estado
 
-**Fase 0 verificada en local y en un preview desplegado.** El repositorio contiene la base
-React + TypeScript + Vite, el Worker, un Durable Object con SQLite, D1 local y remoto, y una
-prueba técnica de WebSocket. La lógica del juego todavía no está implementada.
+**Fase 0 verificada en local y en el preview desplegado. Fase 1 implementada y verificada en
+local; pendiente de migración remota y despliegue.** El repositorio contiene React + TypeScript +
+Vite, el Worker, Durable Objects con SQLite, D1 y el lobby en tiempo real de la Fase 1. La lógica
+de partida (dibujo, palabras y puntuación) todavía no está implementada.
 
 - Fase 0: entorno y prueba de arquitectura — verificada, incluida la hibernación real del DO.
-- Fase 1: perfiles y salas privadas — siguiente.
+- Fase 1: perfiles y salas privadas — implementada y verificada en local; falta desplegarla.
+- Fase 2: motor Canvas y WebSocket — siguiente.
 
-Preview temporal de la POC, protegido por clave:
+Preview (sigue ejecutando el build de la Fase 0 hasta completar el despliegue de la Fase 1):
 
 ```text
 https://draw-and-guess-2511.iasdnuevohorizonte2511.workers.dev
 ```
 
-La clave vive en el secreto `POC_ACCESS_KEY` (no está en el repositorio) y se introduce en la
-pantalla o con `?key=…`. La POC se retira en la Fase 1.
+## Qué incluye la Fase 1
+
+- Perfil de invitado con nombre visible (2–20 caracteres) y avatar del catálogo.
+- Identidad emitida por el Worker y firmada con HMAC-SHA256 en una cookie `HttpOnly`
+  (`dng_session`), sin registro.
+- Salas privadas con código de seis caracteres (`A–Z` sin `O`/`I` y `2–9`, sin `0`/`1`).
+- Lobby en tiempo real con capacidad máxima de 12 jugadores.
+- Rol de anfitrión, expulsión y transferencia automática tras 60 s de desconexión.
+- Salida voluntaria, reconexión sin duplicar al jugador y cierre de salas vacías tras 30 min.
+- Validación de esquema, tamaño y frecuencia de los mensajes en el Durable Object.
+
+El servidor es la autoridad del lobby: deriva la identidad de la cookie firmada y no confía en un
+`playerId` enviado por el cliente.
 
 ## Requisitos
 
@@ -43,8 +56,8 @@ npm.cmd run db:migrate:local
 ```
 
 `cf-typegen` genera `worker-configuration.d.ts` a partir de `wrangler.jsonc`. Hay que repetirlo
-cuando cambien los bindings. `.dev.vars` es local, está ignorado por Git y contiene la clave
-`POC_ACCESS_KEY` de desarrollo (`dev-local-key`).
+cuando cambien los bindings. `.dev.vars` es local, está ignorado por Git y contiene
+`SESSION_SIGNING_SECRET` para desarrollo.
 
 ## Comandos
 
@@ -61,63 +74,78 @@ cuando cambien los bindings. `.dev.vars` es local, está ignorado por Git y cont
 | `npm.cmd run db:query:remote` | Consulta `schema_meta` en la D1 remota |
 | `npm.cmd run deploy` | Build y despliegue del Worker (acción real) |
 
-## Prueba técnica de la Fase 0
+## Probar la Fase 1 en local
 
-La página principal es una POC temporal, no una pantalla del juego.
+1. Ejecuta `npm.cmd run dev` y abre `http://localhost:5173`.
+2. Elige un nombre y un avatar; pulsa **Guardar perfil**.
+3. Pulsa **Crear sala** y copia el código de seis caracteres.
+4. Abre la sala en otra pestaña o navegador, guarda otro perfil y únete con el código.
+5. Comprueba que ambos aparecen en el lobby y que el anfitrión puede expulsar.
+6. Cierra la pestaña del anfitrión y espera 60 s: el jugador conectado más antiguo hereda el rol.
+7. Pulsa **Salir de la sala** para abandonar sin cerrar la sesión.
 
-Local:
+Para las pruebas de integración con códigos de cierre WebSocket conviene usar `wrangler dev`
+sobre un build reciente, no el proxy de Vite:
 
-1. Ejecuta `npm.cmd run dev`.
-2. Abre `http://localhost:5173` en dos pestañas.
-3. Introduce la clave local `dev-local-key` (`.dev.vars`) y pulsa **Conectar**.
-4. Envía un mensaje desde una pestaña: debe aparecer en las dos.
-5. Pulsa **Incrementar contador** y después **Leer estado persistido**.
-6. Detén el servidor, vuelve a arrancarlo y lee el estado: el contador se conserva.
+```powershell
+npm.cmd run build
+npx.cmd wrangler dev --port 8787 --var SESSION_SIGNING_SECRET:dev-only-session-secret-cambiar-en-produccion
+```
 
-Desplegado: abre la URL del preview con `?key=<clave>` o introduce la clave a mano.
+## Resultados verificados
 
-Resultados verificados:
+Fase 0:
 
 - Dos clientes intercambian mensajes.
-- 12 clientes conectados a la vez reciben la misma difusión (latencia de servidor ~8 ms).
+- 12 clientes conectados a la vez reciben la misma difusión.
 - El contador del Durable Object sobrevive al reinicio del servidor de desarrollo.
-- La alarma del DO se ejecuta y difunde `POC_TICK`.
-- D1 local aplica `0001_init.sql` y `schema_version = 1`.
-- D1 remota creada en la región ENAM, migración aplicada y `schema_version = 1` verificada.
-- `vite preview` sirve el build en `workerd`.
 - **Hibernación real del DO verificada en el preview** (2026-12-05): dos WebSockets siguieron
   abiertos durante 89 s mientras el Durable Object se evictaba y reanudaba tres veces
-  (`instanceId` distinto en cada reanudación), `clientCount` se mantuvo en 2 y los ecos y las
-  alarmas siguieron llegando después de cada evicción.
-- La POC desplegada lee la D1 remota y responde 404 sin la clave correcta.
+  (`instanceId` distinto), `clientCount` se mantuvo en 2 y los ecos y alarmas siguieron llegando.
+
+Fase 1 (local, 2026-12-05):
+
+- `npm.cmd test`: 38 pruebas unitarias (perfil, código de sala, protocolo y sesión).
+- 12 jugadores entran y el lobby refleja la presencia; el jugador 13 recibe `ROOM_FULL` (4002).
+- Un jugador normal no puede expulsar; el anfitrión sí, y el expulsado recibe el cierre 4001.
+- Salir de la sala actualiza el lobby (cierre 1000) y reconectar no duplica la entrada.
+- El anfitrión desconectado transfiere el rol tras 60 s de gracia.
+- Dos salas mantienen estado aislado y las cookies inválidas se rechazan.
+- D1 local aplica `0002_profiles_and_rooms.sql` y `schema_version = 2`.
 
 Limitaciones conocidas:
 
-- La evicción del DO no se puede forzar en local; se comprobó en el preview con la marca
-  `instanceId`.
-- La POC no tiene autenticación, roles ni rate limiting: solo una clave compartida. No debe
-  quedarse publicada más allá de la validación de la Fase 0.
+- La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.
+- El despliegue remoto de la Fase 1 aún no se ha ejecutado.
+- El dibujo, las palabras y la puntuación pertenecen a fases posteriores.
 
 ## Estructura
 
 ```text
 docs/                  Especificación, arquitectura, protocolo y plan
 migrations/            Migraciones D1 versionadas
-shared/                Tipos y validadores compartidos (solo DTOs públicos)
+shared/                Tipos y validadores compartidos (DTOs públicos)
 src/                   Aplicación React
-  features/poc/        Página temporal de la Fase 0
+  components/          Componentes reutilizables (avatar)
+  features/profile/    Sesión y formulario de perfil
+  lib/                 Cliente HTTP y router
+  pages/               Inicio y lobby
 worker/                Worker y Durable Object
-  api/                 Rutas HTTP y guarda temporal de la POC
-  durable-objects/     GameRoom
+  api/                 Sesión, salas y rate limiting
+  auth/                Cookie firmada y jugador actual
+  durable-objects/     GameRoom (autoridad del lobby)
 tests/unit/            Pruebas unitarias
 ```
 
 ## Migraciones D1
 
-Las migraciones viven en `migrations/` y se aplican en orden. En local:
-`npm.cmd run db:migrate:local`. En remoto: `npm.cmd run db:migrate:remote` (acción real sobre la
-base de la cuenta). La base remota `draw-and-guess-db` ya existe en la región ENAM y tiene
-aplicada `0001_init.sql`. Revisar cada migración antes de aplicarla en remoto.
+Las migraciones viven en `migrations/` y se aplican en orden:
+
+- `0001_init.sql`: tabla de infraestructura y `schema_version = 1`.
+- `0002_profiles_and_rooms.sql`: `players`, `rooms`, índice de códigos y `schema_version = 2`.
+
+En local: `npm.cmd run db:migrate:local`. En remoto: `npm.cmd run db:migrate:remote` (acción real
+sobre la base de la cuenta). Revisar cada migración antes de aplicarla en remoto.
 
 ## Despliegue
 
@@ -126,14 +154,17 @@ El Worker desplegado se llama `draw-and-guess-2511` y usa
 `iasdnuevohorizonte2511.workers.dev` pertenece a la cuenta; `draw-and-guess.workers.dev` ya
 estaba ocupado, por eso el nombre del Worker lleva sufijo.
 
+Primera publicación de la Fase 1:
+
 ```powershell
-npm.cmd exec -- wrangler secret put POC_ACCESS_KEY   # primera vez o al rotar la clave
+npm.cmd run db:migrate:remote                       # aplica 0002 en D1 remota
+npx.cmd wrangler secret put SESSION_SIGNING_SECRET  # secreto de firma de sesión
 npm.cmd run deploy
+npx.cmd wrangler secret delete POC_ACCESS_KEY       # retirar el secreto de la Fase 0
 ```
 
-Sin `POC_ACCESS_KEY`, todas las rutas `/api/poc/*` responden 404: el despliegue falla cerrado.
-Antes de publicar algo más que la POC hay que retirar `/api/poc/*`, poner `POC_ENABLED` a
-`"false"` y revisar cuotas y límites de la cuenta.
+Sin `SESSION_SIGNING_SECRET`, `/api/session` responde 503 y el despliegue falla cerrado. La clave
+de la Fase 0 (`POC_ACCESS_KEY`) ya no se usa y debe eliminarse después de desplegar.
 
 ## Documentos
 

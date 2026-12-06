@@ -38,6 +38,19 @@ Criterios: - 12 jugadores pueden entrar. - El jugador 13 es rechazado. -
 Una persona ajena no puede ejecutar acciones de anfitrión. - Dos salas
 funcionan aisladas.
 
+**Estado (2026-12-05):** implementada y verificada en local. Identidad de
+invitado con cookie firmada, catálogo de avatares, creación y búsqueda de
+salas por código, lobby, capacidad 12, expulsión, salida, reconexión y
+transferencia de anfitrión tras 60 s. Las 38 pruebas unitarias pasan y la
+suite de integración supera 13 comprobaciones (12 jugadores, rechazo del
+13, permisos de anfitrión, cierres 4001/4002, aislamiento de salas y
+cookies inválidas). D1 local está en `schema_version = 2`.
+
+Pendiente para cerrar la fase por completo: aplicar la migración
+`0002_profiles_and_rooms.sql` en D1 remota, configurar
+`SESSION_SIGNING_SECRET`, desplegar y verificar el preview. Hasta
+entonces la Fase 1 no se marca como desplegada.
+
 ### Fase 2 --- Motor Canvas y WebSocket
 
 Entregables: - Canvas lógico. - Pincel. - Colores. - Grosor. -

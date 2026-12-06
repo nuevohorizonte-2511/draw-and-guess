@@ -1,8 +1,9 @@
 # Draw & Guess --- Modelo de datos y protocolo en tiempo real
 
-**Versión:** 1.0\
-**Fecha:** 4 de diciembre de 2026\
-**Estado:** Contrato inicial sujeto a revisión durante la implementación
+**Versión:** 1.1\
+**Fecha:** 5 de diciembre de 2026\
+**Estado:** Contrato del lobby de la Fase 1 implementado; mensajes de partida
+sujetos a revisión en fases posteriores
 
 ## 1. Convenciones
 
@@ -17,20 +18,36 @@
 
 ## 2. Modelo persistente D1
 
-### 2.1 `players`
+### 2.1 `players` (implementado, `schema_version = 2`)
 
   Campo          Tipo      Regla
   -------------- --------- --------------------
-  id             TEXT      PK
-  display_name   TEXT      2--20 caracteres
+  id             TEXT      PK, UUID generado por el Worker
+  display_name   TEXT      2--20 caracteres normalizados
   avatar_id      TEXT      catálogo permitido
   created_at     INTEGER   UTC ms
   updated_at     INTEGER   UTC ms
   status         TEXT      active/blocked
 
-No guardar credenciales de sesión en texto plano.
+No guardar credenciales de sesión en texto plano. La cookie solo contiene un
+`playerId` firmado; el perfil se resuelve contra esta tabla.
 
-### 2.2 `player_stats`
+### 2.2 `rooms` (implementado, `schema_version = 2`)
+
+  Campo             Tipo      Regla
+  ----------------- --------- -------------------------
+  id                TEXT      PK, UUID interno
+  code              TEXT      UNIQUE, 6 caracteres
+  host_player_id    TEXT      FK `players(id)`
+  status            TEXT      open/closed
+  created_at        INTEGER   UTC ms
+  last_activity_at  INTEGER   UTC ms
+  closed_at         INTEGER   UTC ms nullable
+
+El código público no es la clave primaria ni una credencial: solo permite
+resolver la sala. El estado de los miembros vive en el Durable Object.
+
+### 2.3 `player_stats`
 
   Campo             Tipo      Regla
   ----------------- --------- -----------
@@ -44,7 +61,7 @@ No guardar credenciales de sesión en texto plano.
   best_streak       INTEGER   default 0
   updated_at        INTEGER   UTC ms
 
-### 2.3 `matches`
+### 2.4 `matches`
 
   Campo           Tipo      Regla
   --------------- --------- ---------------------
@@ -57,7 +74,7 @@ No guardar credenciales de sesión en texto plano.
   status          TEXT      completed/cancelled
   rules_version   TEXT      versión de reglas
 
-### 2.4 `match_players`
+### 2.5 `match_players`
 
   Campo             Tipo            Regla
   ----------------- --------------- --------
@@ -71,14 +88,14 @@ No guardar credenciales de sesión en texto plano.
 
 Clave primaria compuesta: `(match_id, player_id)`.
 
-### 2.5 `word_categories`
+### 2.6 `word_categories`
 
 -   `id` TEXT PK
 -   `name` TEXT
 -   `is_active` INTEGER
 -   `sort_order` INTEGER
 
-### 2.6 `default_words`
+### 2.7 `default_words`
 
 -   `id` TEXT PK
 -   `category_id` TEXT FK
@@ -90,7 +107,7 @@ Clave primaria compuesta: `(match_id, player_id)`.
 
 No exponer el banco completo al cliente si no es necesario.
 
-### 2.7 Índices sugeridos
+### 2.8 Índices sugeridos
 
 -   `player_stats(total_points DESC)`
 -   `player_stats(wins DESC)`
@@ -100,6 +117,34 @@ No exponer el banco completo al cliente si no es necesario.
 
 El ranking debe usar índices y consultas paginadas; evitar cargar toda
 la tabla.
+
+### 2.9 Sesión HTTP y autenticación (Fase 1)
+
+Rutas implementadas:
+
+| Método | Ruta | Respuesta |
+| --- | --- | --- |
+| `GET` | `/api/health` | `{ ok, schemaVersion, serverTime }` |
+| `GET` | `/api/avatars` | catálogo de avatares |
+| `GET` | `/api/session` | perfil de la cookie, o 401 |
+| `POST` | `/api/session` | crea/actualiza perfil y emite cookie |
+| `POST` | `/api/rooms` | crea sala y devuelve `{ room: { id, code } }` |
+| `GET` | `/api/rooms/:code` | estado público de la sala y `canJoin` |
+| `GET` | `/api/rooms/:code/ws` | upgrade WebSocket al Durable Object |
+
+La sesión es una cookie `dng_session` con formato `v1.payload.signature`:
+
+- `payload`: `{ v, playerId, issuedAt, expiresAt }` en base64url.
+- `signature`: HMAC-SHA256 con `SESSION_SIGNING_SECRET`.
+- Atributos: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` sobre HTTPS y
+  30 días de vigencia.
+- El Worker verifica la firma y la caducidad, carga el jugador desde D1 y
+  reenvía `x-player-id`, `x-player-name` (URL-encoded) y `x-player-avatar`
+  al Durable Object.
+
+El cliente nunca decide su `playerId`. Los rate limits son por IP y por
+isolate: 10 escrituras de sesión/min, 5 creaciones de sala/min, 30
+consultas/min y 60 upgrades WebSocket/min.
 
 ## 3. Estado de sala en Durable Object
 
@@ -144,10 +189,35 @@ La interfaz de estado público no debe serializar directamente
 `RoomState`. Crear DTOs distintos para dibujante, adivinador y
 anfitrión.
 
+**Fase 1 implementada.** El Durable Object guarda en SQLite dos tablas
+internas: `lobby` (una fila con código, anfitrión, estado, capacidad y
+fechas de gracia/expiración) y `members` (jugador, nombre, avatar,
+`joined_at`, `connected` y `last_seen_at`). Los estados reales son
+`WAITING` y `CLOSED`; el resto se añadirá con la partida. La capacidad es
+12 y cada jugador se identifica por el `playerId` derivado de la cookie.
+
 ## 4. Mensajes cliente → servidor
 
 Todos los mensajes deben incluir `type`, `version` y un `requestId`
 cuando se necesite correlación.
+
+### 4.0 Mensajes del lobby implementados (Fase 1)
+
+``` json
+{ "type": "PING", "version": 1 }
+{ "type": "LEAVE_ROOM", "version": 1 }
+{ "type": "HOST_KICK_PLAYER", "version": 1, "requestId": "req_130", "targetPlayerId": "uuid" }
+```
+
+- `PING`: responde `PONG` con `serverTime`.
+- `LEAVE_ROOM`: elimina al jugador del miembro y cierra sus sockets con
+  código 1000.
+- `HOST_KICK_PLAYER`: solo el anfitrión puede ejecutarlo. El objetivo
+  debe seguir en la sala y no puede ser el propio anfitrión.
+
+El servidor valida JSON, tamaño máximo (1024 bytes), `version: 1` y el
+esquema antes de actuar. Los mensajes 4.1–4.10 describen el contrato
+previsto para las fases de partida y todavía no están implementados.
 
 ### 4.1 `CHAT_MESSAGE`
 
@@ -282,6 +352,37 @@ El servidor aplica una lista blanca de propiedades y rangos.
 ```
 
 ## 5. Mensajes servidor → cliente
+
+### 5.0 Mensajes del lobby implementados (Fase 1)
+
+- `ROOM_SNAPSHOT`: `{ code, status, capacity, you: { playerId, isHost },
+  players, serverTime }`. Se envía al conectar, al cambiar la presencia y
+  al transferir el anfitrión.
+- `PLAYER_JOINED`: `{ player, players }` para el resto del lobby.
+- `PLAYER_LEFT`: `{ playerId, reason: "left" | "disconnected" | "kicked",
+  players }`.
+- `HOST_CHANGED`: `{ hostPlayerId, players }` tras la gracia de 60 s.
+- `ROOM_CLOSED`: `{ reason: "expired" | "closed_by_host" }`.
+- `PONG`: `{ serverTime }`.
+- `ERROR`: `{ code, message, requestId? }` con códigos estables
+  (`BAD_JSON`, `BAD_MESSAGE`, `UNSUPPORTED_VERSION`, `MESSAGE_TOO_LARGE`,
+  `RATE_LIMITED`, `FORBIDDEN`, `PLAYER_NOT_FOUND`, etc.).
+
+Cada `RoomPlayerView` es `{ id, displayName, avatarId, isHost, connected }`.
+Los mensajes 5.1–5.15 siguientes describen el contrato de partida y
+todavía no están implementados.
+
+Códigos de cierre WebSocket del lobby:
+
+| Código | Motivo |
+| --- | --- |
+| 1000 | salida voluntaria o cierre normal |
+| 4000 | sala no encontrada |
+| 4001 | expulsado por el anfitrión |
+| 4002 | sala completa |
+| 4003 | sala cerrada |
+| 4401 | sesión no autorizada |
+| 4500 | error interno |
 
 ### 5.1 `ROOM_SNAPSHOT`
 

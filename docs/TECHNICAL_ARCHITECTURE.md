@@ -141,10 +141,20 @@ draw-and-guess/
 │   ├── types/
 │   └── utils/
 ├── shared/
-│   └── poc-protocol.ts
+│   ├── avatars.ts
+│   ├── profile.ts
+│   ├── room-code.ts
+│   └── room-protocol.ts
 ├── worker/
 │   ├── index.ts
+│   ├── http.ts
 │   ├── api/
+│   │   ├── session.ts
+│   │   ├── rooms.ts
+│   │   └── rate-limit.ts
+│   ├── auth/
+│   │   ├── session.ts
+│   │   └── current-player.ts
 │   ├── durable-objects/
 │   │   └── GameRoom.ts
 │   ├── game-engine/
@@ -172,28 +182,29 @@ carpetas vacías o abstracciones sin uso.
 
 No utilizar el nombre visible como identificador.
 
-Modelo recomendado: 1. El cliente crea una identidad de invitado con
-`crypto.randomUUID()` y la conserva localmente. 2. Envía el
-identificador y nombre al endpoint de sesión. 3. El Worker valida
-formato y emite un token firmado de corta duración o credencial
-equivalente. 4. El servidor mantiene la asociación entre identidad
-interna y perfil. 5. Las conexiones WebSocket presentan una credencial
-válida. 6. Las acciones se autorizan a partir de la identidad
-verificada, nunca de un `playerId` libre enviado en el cuerpo del
-mensaje.
+**Implementado en la Fase 1:**
 
-El `playerId` definitivo lo emite el Worker y viaja dentro de la
-credencial firmada. El UUID del cliente es solo una pista local de
-recuperación y no se acepta como identidad. El transporte de esa
-credencial en el upgrade WebSocket (cookie `HttpOnly` o ticket de un
-solo uso) se decidirá en la Fase 1.
+1. El invitado elige nombre y avatar en el cliente.
+2. `POST /api/session` valida el perfil en el Worker.
+3. El Worker genera el `playerId` definitivo con `crypto.randomUUID()` y
+   lo guarda en D1 (`players`).
+4. El Worker emite una cookie `dng_session` `HttpOnly`, `SameSite=Lax`,
+   `Path=/`, `Secure` sobre HTTPS y 30 días de vigencia. El valor es
+   `v1.payload.signature`: carga en base64url y HMAC-SHA256 con
+   `SESSION_SIGNING_SECRET`.
+5. Cada petición y cada upgrade WebSocket verifican la firma y la
+   caducidad; el Worker carga el perfil desde D1 y reenvía
+   `x-player-id`, `x-player-name` y `x-player-avatar` al Durable Object.
+6. Las acciones se autorizan a partir de esa identidad verificada, nunca
+   de un `playerId` libre enviado en el cuerpo del mensaje.
 
-La implementación de tokens debe utilizar una biblioteca o mecanismo
-criptográfico mantenido y secretos en variables de entorno de
-Cloudflare. No inventar un algoritmo criptográfico propio.
+El UUID del cliente no se acepta como identidad. La cookie es recuperable
+solo en el mismo navegador; no es una cuenta universal. El token no se
+registra en logs ni se expone a JavaScript de la página.
 
-Para la primera versión, la identidad invitada puede ser recuperable en
-el mismo navegador. No afirmar que es una cuenta recuperable universal.
+La firma usa Web Crypto (`crypto.subtle`) del runtime de Workers, sin
+dependencias criptográficas externas. Rotar `SESSION_SIGNING_SECRET`
+invalida todas las sesiones emitidas.
 
 ## 6. Modelo de sala
 
@@ -401,12 +412,17 @@ funcionando tras cada evicción. El resto sigue pendiente.
     cambiar los bindings de `wrangler.jsonc`.
 -   El estado local de D1 y del Durable Object vive en `.wrangler/state/`
     y está ignorado por Git.
--   Las rutas `/api/poc/*` son una prueba temporal de la Fase 0,
-    protegidas por la variable `POC_ENABLED` y por el secreto
-    `POC_ACCESS_KEY` (sin él responden 404), y se eliminarán en la
-    Fase 1.
+-   Las rutas de la Fase 1 son `/api/session`, `/api/avatars`,
+    `/api/rooms` y `/api/rooms/:code(/ws)`. Requieren la cookie firmada;
+    `/api/session` responde 503 si falta `SESSION_SIGNING_SECRET`.
+-   `SESSION_SIGNING_SECRET` se define en `.dev.vars` para local y con
+    `wrangler secret put` en Cloudflare. Nunca se versiona.
 -   El `database_id` de D1 corresponde a la base remota
-    `draw-and-guess-db` (región ENAM), migrada con `0001_init.sql`.
+    `draw-and-guess-db` (región ENAM), migrada con `0001_init.sql` y
+    `0002_profiles_and_rooms.sql` (`schema_version = 2`).
+-   Para probar códigos de cierre WebSocket conviene `wrangler dev`
+    sobre un build reciente; el proxy WebSocket de Vite no siempre
+    propaga los cierres iniciados por el servidor.
 -   En Windows, si PowerShell bloquea `npm.ps1`, usar `npm.cmd`.
 
 ### 17.1 Preview desplegado (temporal)
@@ -415,13 +431,14 @@ funcionando tras cada evicción. El resto sigue pendiente.
     `https://draw-and-guess-2511.iasdnuevohorizonte2511.workers.dev`.
     El subdominio pertenece a la cuenta; el nombre del Worker lleva
     sufijo porque `draw-and-guess.workers.dev` estaba ocupado.
--   `POC_ACCESS_KEY` se configura con `wrangler secret put` y no se
-    versiona. En local se usa `.dev.vars`.
--   La clave puede ir en `?key=` (WebSocket del navegador) o en la
-    cabecera `x-poc-key` (HTTP). No es un mecanismo de autenticación de
-    juego: solo evita que la POC quede abierta.
--   El Durable Object de la POC se evicta y reanuda correctamente con la
-    Hibernation API; verificado con dos WebSockets y tres instancias
-    distintas en 89 s.
+-   El preview ejecuta todavía el build de la Fase 0. Para publicar la
+    Fase 1 hay que aplicar `0002_profiles_and_rooms.sql` en la D1
+    remota, configurar `SESSION_SIGNING_SECRET` con
+    `wrangler secret put`, desplegar y retirar el antiguo secreto
+    `POC_ACCESS_KEY`.
+-   La POC de la Fase 0 se retiró del código: ya no existen `/api/poc/*`
+    ni `POC_ENABLED`. El DO de la Fase 1 conserva la Hibernation API y
+    las alarmas para la expiración de salas y la transferencia de
+    anfitrión.
 
 No asumir que el diseño es correcto hasta superar estas pruebas.

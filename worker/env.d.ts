@@ -1,9 +1,9 @@
 /**
  * Variables de entorno que no forman parte de `wrangler.jsonc`.
  *
- * `POC_ACCESS_KEY` se configura como secreto con
- * `wrangler secret put POC_ACCESS_KEY` (remoto) o en `.dev.vars` (local).
+ * `SESSION_SIGNING_SECRET` se configura como secreto con
+ * `wrangler secret put SESSION_SIGNING_SECRET` (remoto) o en `.dev.vars`.
  */
 interface Env {
-  POC_ACCESS_KEY?: string;
+  SESSION_SIGNING_SECRET?: string;
 }
