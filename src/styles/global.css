@@ -451,6 +451,99 @@ input:focus-visible {
   color: var(--muted);
 }
 
+/* --- Lienzo de práctica ------------------------------------------------- */
+
+.canvas-head {
+  margin-bottom: 0.75rem;
+}
+
+.drawing {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.draw-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 1rem;
+}
+
+.draw-tools__group {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.tool-button {
+  background: #eef1fb;
+  color: var(--accent-strong);
+  border-color: var(--line);
+  padding: 0.4rem 0.7rem;
+  font-size: 0.85rem;
+}
+
+.tool-button--active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.color-palette {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.color-swatch {
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.color-swatch--active {
+  box-shadow: 0 0 0 3px var(--accent);
+}
+
+.width-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.width-control input {
+  width: 7rem;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.width-control output {
+  min-width: 1.4rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.drawing-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1000 / 600;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.drawing-canvas--readonly {
+  cursor: default;
+}
+
 /* --- Utilidades --------------------------------------------------------- */
 
 .visually-hidden {
@@ -478,5 +571,9 @@ input:focus-visible {
 
   .player-grid {
     grid-template-columns: 1fr;
+  }
+
+  .width-control input {
+    width: 5rem;
   }
 }

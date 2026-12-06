@@ -2,11 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AvatarDefinition } from "../../shared/avatars";
 import {
+  CANVAS_MAX_STROKES,
+  type CanvasStroke,
+  type DrawStrokeInput,
+} from "../../shared/canvas";
+import {
   ROOM_CLOSE_CODES,
   ROOM_PROTOCOL_VERSION,
   type RoomServerMessage,
 } from "../../shared/room-protocol";
 import { Avatar } from "../components/Avatar";
+import { DrawingCanvas } from "../features/canvas/DrawingCanvas";
 import { ProfileForm } from "../features/profile/ProfileForm";
 import { useSession } from "../features/profile/useSession";
 import { api, ApiError, shareUrl, type RoomInfo } from "../lib/api";
@@ -34,7 +40,11 @@ export function LobbyPage({ code }: { code: string }) {
   const [terminalError, setTerminalError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [canvasStrokes, setCanvasStrokes] = useState<CanvasStroke[]>([]);
+  const [canvasRevision, setCanvasRevision] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
+  const canvasSequenceRef = useRef(-1);
+  const canvasSyncAtRef = useRef(0);
   const authenticated = session.status === "authenticated";
 
   useEffect(() => {
@@ -87,7 +97,19 @@ export function LobbyPage({ code }: { code: string }) {
       `${protocol}://${window.location.host}/api/rooms/${encodeURIComponent(code)}/ws`,
     );
     socketRef.current = socket;
+    canvasSequenceRef.current = -1;
+    setCanvasStrokes([]);
     setConnection("conectando");
+
+    const requestCanvas = () => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
+      if (now - canvasSyncAtRef.current < 1000) return;
+      canvasSyncAtRef.current = now;
+      socket.send(
+        JSON.stringify({ type: "CANVAS_REQUEST", version: ROOM_PROTOCOL_VERSION }),
+      );
+    };
 
     socket.addEventListener("open", () => {
       setConnection("abierto");
@@ -107,6 +129,41 @@ export function LobbyPage({ code }: { code: string }) {
         case "ROOM_SNAPSHOT":
           setSnapshot(message);
           break;
+        case "CANVAS_SNAPSHOT":
+          canvasSequenceRef.current = message.sequence;
+          setCanvasStrokes(message.strokes);
+          setCanvasRevision((value) => value + 1);
+          break;
+        case "DRAW_EVENT": {
+          const sequence = message.stroke.sequence;
+          if (sequence === canvasSequenceRef.current + 1) {
+            canvasSequenceRef.current = sequence;
+            setCanvasStrokes((current) => {
+              const next = [...current, message.stroke];
+              // Refleja el recorte del servidor para no acumular un
+              // historial mayor que el que se recuperaría al reconectar.
+              const oldestAllowed = sequence - CANVAS_MAX_STROKES;
+              const firstKept = next.findIndex(
+                (stroke) => stroke.sequence > oldestAllowed,
+              );
+              return firstKept > 0 ? next.slice(firstKept) : next;
+            });
+          } else if (sequence > canvasSequenceRef.current + 1) {
+            requestCanvas();
+          }
+          break;
+        }
+        case "CANVAS_CLEARED": {
+          const sequence = message.sequence;
+          if (sequence === canvasSequenceRef.current + 1) {
+            canvasSequenceRef.current = sequence;
+            setCanvasStrokes([]);
+            setCanvasRevision((value) => value + 1);
+          } else if (sequence > canvasSequenceRef.current + 1) {
+            requestCanvas();
+          }
+          break;
+        }
         case "PLAYER_JOINED":
           setNotice(`${message.player.displayName} se ha unido a la sala.`);
           break;
@@ -182,6 +239,26 @@ export function LobbyPage({ code }: { code: string }) {
     );
   }, []);
 
+  const sendStroke = useCallback((stroke: DrawStrokeInput) => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({ type: "DRAW_STROKE", version: ROOM_PROTOCOL_VERSION, stroke }),
+    );
+  }, []);
+
+  const clearCanvas = useCallback(() => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        type: "DRAW_CLEAR",
+        version: ROOM_PROTOCOL_VERSION,
+        requestId: crypto.randomUUID(),
+      }),
+    );
+  }, []);
+
   const leaveRoom = useCallback(() => {
     const socket = socketRef.current;
     if (socket !== null && socket.readyState === WebSocket.OPEN) {
@@ -232,6 +309,8 @@ export function LobbyPage({ code }: { code: string }) {
   const players = snapshot?.players ?? [];
   const isHost = snapshot?.you.isHost ?? false;
   const capacity = snapshot?.capacity ?? info?.capacity ?? 12;
+  const canDraw = snapshot?.you.canDraw ?? false;
+  const drawer = players.find((player) => player.id === snapshot?.drawerId) ?? null;
 
   return (
     <main className="page">
@@ -342,11 +421,31 @@ export function LobbyPage({ code }: { code: string }) {
             )}
           </section>
 
+          <section className="panel" aria-labelledby="canvas-title">
+            <div className="canvas-head">
+              <div>
+                <h2 id="canvas-title">Lienzo de práctica</h2>
+                <p className="hint">
+                  Mientras esperáis, el anfitrión dibuja y el resto observa. Los trazos se
+                  sincronizan en tiempo real y se recuperan al reconectar.
+                </p>
+              </div>
+            </div>
+            <DrawingCanvas
+              canDraw={canDraw}
+              drawerName={drawer?.displayName ?? null}
+              strokes={canvasStrokes}
+              revision={canvasRevision}
+              onStroke={sendStroke}
+              onClear={clearCanvas}
+            />
+          </section>
+
           <section className="panel" aria-labelledby="next-title">
             <h2 id="next-title">Sala de espera</h2>
             <p>
-              Comparte el código o el enlace. La partida se activará en la Fase 3; ahora mismo
-              esta pantalla sirve para reunir al grupo y comprobar el lobby.
+              Comparte el código o el enlace. Mientras llega el resto, prueba el lienzo de
+              práctica; la partida por turnos se activará en la Fase 3.
             </p>
             <div className="actions">
               <button type="button" className="button--secondary" onClick={leaveRoom}>

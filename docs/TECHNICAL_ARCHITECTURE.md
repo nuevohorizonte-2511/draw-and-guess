@@ -84,6 +84,12 @@ sobrevivir a reinicios de la instancia: estado mínimo de sala,
 configuración, miembros, secuencia y snapshot actual del lienzo si es
 necesario. No almacenar indefinidamente cada punto de cada trazo.
 
+**Fase 2 implementada:** además de `lobby` y `members`, el DO conserva
+`canvas_state` (secuencia) y `canvas_strokes` (lotes aceptados). El
+historial se limita a 1200 trazos, se vacía al limpiar y al cerrar la
+sala, y nunca se escribe en D1. Los snapshots enviados por WebSocket se
+recortan a 512 KiB por el final si el historial acumulado es mayor.
+
 Las conexiones WebSocket deben usar la Hibernation API
 (`ctx.acceptWebSocket`, `webSocketMessage`, `webSocketClose`,
 `webSocketError`). No usar `server.accept()`: mantiene el objeto activo y
@@ -142,6 +148,7 @@ draw-and-guess/
 │   └── utils/
 ├── shared/
 │   ├── avatars.ts
+│   ├── canvas.ts
 │   ├── profile.ts
 │   ├── room-code.ts
 │   └── room-protocol.ts
@@ -247,26 +254,36 @@ cliente transforma coordenadas físicas a coordenadas
 normalizadas/lógicas. El servidor y los demás clientes reproducen en el
 mismo espacio lógico.
 
+**Implementado:** el lienzo lógico es exactamente 1000 × 600. El cliente
+usa `mapPointerToCanvas` con el rectángulo visible y el servidor valida
+los límites antes de aceptar el trazo. El canvas usa
+`touch-action: none` para funcionar con puntero y táctil.
+
 ### 9.2 Evento de trazo
 
-Un lote de trazo puede incluir: - `type`: `DRAW_STROKE`. - `strokeId`. -
-`sequence`. - `tool`: `pen` o `eraser`. - `color`. - `width`. -
-`points`: arreglo de coordenadas lógicas. - `completed`: booleano
-opcional.
+**Implementado en la Fase 2.** El cliente envía `DRAW_STROKE` con un
+objeto `stroke` que contiene `strokeId`, `tool` (`pen`/`eraser`), color,
+ancho y puntos. No envía `sequence` ni `completed`; el servidor asigna la
+secuencia y difunde `DRAW_EVENT` a todos, incluido el emisor.
 
-No aceptar estilos arbitrarios ni valores fuera de rango. Limitar puntos
-por lote, bytes por mensaje y frecuencia por conexión.
+No se aceptan estilos arbitrarios ni valores fuera de rango. Límites
+actuales: 256 puntos por lote, 8 KiB por mensaje de dibujo (1 KiB para el
+resto), ancho entero 1–32, color `#rrggbb` y puntos finitos dentro de
+1000 × 600. Cada trazo se valida y se persiste como un lote en SQLite del
+DO, no punto a punto en D1.
 
 ### 9.3 Optimización
 
--   Agrupar puntos durante un intervalo breve o por cantidad de puntos.
--   Enviar solo deltas, no imágenes completas.
--   Usar compresión solo si las pruebas demuestran beneficio.
--   Mantener secuencia incremental por sala.
--   Enviar snapshot al reconectar o al entrar en una fase donde
-    corresponda.
--   Limitar frecuencia de difusión para evitar saturación.
--   No registrar cada punto en D1.
+-   El cliente agrupa puntos cada ~80 ms o al alcanzar 256 puntos.
+-   Se envían solo deltas, nunca imágenes completas.
+-   No se usa compresión; los lotes actuales son pequeños.
+-   Cada lote recibe una secuencia incremental por sala.
+-   Al conectar se envían `ROOM_SNAPSHOT` y después `CANVAS_SNAPSHOT`.
+-   Si el cliente detecta un hueco de secuencia, pide `CANVAS_REQUEST`.
+-   El rate limit de dibujo es 150 mensajes/10 s por jugador.
+-   No se registra cada punto en D1 ni en logs.
+-   El histórico del lienzo se limita a 1200 trazos y el snapshot a
+     512 KiB.
 
 ### 9.4 Deshacer
 
@@ -302,6 +319,9 @@ siempre será un evento validado por servidor.
 -   Al reconectar, validar que el jugador pertenece a la sala.
 -   Reasociar la conexión al miembro existente, no crear duplicado.
 -   Enviar snapshot público filtrado por rol.
+-   **Fase 2:** tras `ROOM_SNAPSHOT`, enviar `CANVAS_SNAPSHOT` solo al
+    socket nuevo con la secuencia y los trazos confirmados. El cliente
+    reconstruye el lienzo y pide `CANVAS_REQUEST` si detecta un hueco.
 -   Si el jugador era dibujante, aplicar una política explícita:
     permitir reconexión dentro de una ventana breve o cerrar el turno.
 -   Mantener una ventana inicial sugerida de 30 segundos.
@@ -394,12 +414,14 @@ secuencia. 4. Persistencia idempotente en D1. 5. Carga de CPU con
 mensajes de dibujo agrupados. 6. Comportamiento de reconexión del
 dibujante. 7. Cuotas gratuitas reales de la cuenta Cloudflare utilizada.
 
-**Estado (2026-12-05):** los puntos 1 y 2 están validados en local y en
+**Estado (2026-12-05):** los puntos 1, 2 y 3 están validados en local y en
 el preview desplegado. En local: 12 clientes simultáneos, difusión
-correcta y alarma. En el preview: dos WebSockets permanecieron abiertos
-89 s mientras el Durable Object se evictaba y reanudaba tres veces
-(`instanceId` distinto), con `clientCount` estable en 2, ecos y alarmas
-funcionando tras cada evicción. El resto sigue pendiente.
+correcta, alarma y recuperación del lienzo por snapshot tras reconectar,
+incluido el caso posterior a una limpieza. En el preview: dos WebSockets
+permanecieron abiertos 89 s mientras el Durable Object se evictaba y
+reanudaba tres veces (`instanceId` distinto), con `clientCount` estable
+en 2, ecos y alarmas funcionando tras cada evicción. El resto sigue
+pendiente.
 
 ## 17. Entorno de desarrollo local
 
@@ -415,6 +437,9 @@ funcionando tras cada evicción. El resto sigue pendiente.
 -   Las rutas de la Fase 1 son `/api/session`, `/api/avatars`,
     `/api/rooms` y `/api/rooms/:code(/ws)`. Requieren la cookie firmada;
     `/api/session` responde 503 si falta `SESSION_SIGNING_SECRET`.
+-   La Fase 2 no añade rutas HTTP: el lienzo usa los mensajes
+    `DRAW_STROKE`, `DRAW_CLEAR`, `CANVAS_REQUEST`, `DRAW_EVENT`,
+    `CANVAS_CLEARED` y `CANVAS_SNAPSHOT` sobre el mismo WebSocket.
 -   `SESSION_SIGNING_SECRET` se define en `.dev.vars` para local y con
     `wrangler secret put` en Cloudflare. Nunca se versiona.
 -   El `database_id` de D1 corresponde a la base remota
@@ -431,10 +456,10 @@ funcionando tras cada evicción. El resto sigue pendiente.
     `https://draw-and-guess-2511.iasdnuevohorizonte2511.workers.dev`.
     El subdominio pertenece a la cuenta; el nombre del Worker lleva
     sufijo porque `draw-and-guess.workers.dev` estaba ocupado.
--   El preview ejecuta la Fase 1 desde el 2026-12-05. La D1 remota tiene
-    aplicada `0002_profiles_and_rooms.sql` (`schema_version = 2`) y el
-    Worker usa el secreto `SESSION_SIGNING_SECRET`; el antiguo
-    `POC_ACCESS_KEY` fue eliminado.
+-   El preview ejecuta las Fases 1 y 2 desde el 2026-12-05. La D1 remota
+    tiene aplicada `0002_profiles_and_rooms.sql` (`schema_version = 2`) y
+    el Worker usa el secreto `SESSION_SIGNING_SECRET`; el antiguo
+    `POC_ACCESS_KEY` fue eliminado. La Fase 2 no necesita migración D1.
 -   La POC de la Fase 0 se retiró del código: ya no existen `/api/poc/*`
     ni `POC_ENABLED`. El DO de la Fase 1 conserva la Hibernation API y
     las alarmas para la expiración de salas y la transferencia de
@@ -442,5 +467,8 @@ funcionando tras cada evicción. El resto sigue pendiente.
 -   Verificación del preview: sesión anónima 401, cookie `HttpOnly` y
     `Secure`, creación y búsqueda de sala, snapshot del lobby por
     WebSocket y rechazo de cookies falsas.
+-   Verificación de la Fase 2 en el preview: 12/12 comprobaciones de
+    lienzo (snapshots, permisos, límites, secuencia, limpieza y
+    reconexión).
 
 No asumir que el diseño es correcto hasta superar estas pruebas.

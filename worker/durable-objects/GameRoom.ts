@@ -1,6 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 
 import {
+  CANVAS_MAX_STROKES,
+  type CanvasStroke,
+  type DrawPoint,
+  type DrawStrokeInput,
+} from "../../shared/canvas";
+import {
   parseRoomClientMessage,
   ROOM_CAPACITY,
   ROOM_CLOSE_CODES,
@@ -14,7 +20,11 @@ import {
 const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
 const HOST_TRANSFER_GRACE_MS = 60 * 1000;
 const MESSAGE_LIMIT = 30;
+const DRAW_MESSAGE_LIMIT = 150;
 const MESSAGE_WINDOW_MS = 10_000;
+// El snapshot se recorta por el final si el lienzo acumulado supera este
+// tamaño; evita enviar mensajes WebSocket inmanejables tras un uso intenso.
+const CANVAS_SNAPSHOT_MAX_BYTES = 512 * 1024;
 
 interface LobbyRow extends Record<string, SqlStorageValue> {
   room_id: string;
@@ -41,6 +51,19 @@ interface ConnectionAttachment {
   playerId: string;
 }
 
+interface CanvasStateRow extends Record<string, SqlStorageValue> {
+  sequence: number;
+}
+
+interface CanvasStrokeRow extends Record<string, SqlStorageValue> {
+  sequence: number;
+  stroke_id: string;
+  tool: string;
+  color: string;
+  width: number;
+  points: string;
+}
+
 interface InitBody {
   roomId: string;
   code: string;
@@ -60,6 +83,7 @@ function json(data: unknown, status = 200): Response {
  */
 export class GameRoom extends DurableObject<Env> {
   private messageWindows = new Map<string, { count: number; resetAt: number }>();
+  private drawWindows = new Map<string, { count: number; resetAt: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -88,6 +112,25 @@ export class GameRoom extends DurableObject<Env> {
            last_seen_at INTEGER NOT NULL
          )`,
       );
+      this.ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS canvas_state (
+           id INTEGER PRIMARY KEY CHECK (id = 1),
+           sequence INTEGER NOT NULL
+         )`,
+      );
+      this.ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS canvas_strokes (
+           sequence INTEGER PRIMARY KEY,
+           stroke_id TEXT NOT NULL,
+           tool TEXT NOT NULL,
+           color TEXT NOT NULL,
+           width INTEGER NOT NULL,
+           points TEXT NOT NULL
+         )`,
+      );
+      this.ctx.storage.sql.exec(
+        "INSERT INTO canvas_state (id, sequence) VALUES (1, 0) ON CONFLICT(id) DO NOTHING",
+      );
     });
   }
 
@@ -113,14 +156,26 @@ export class GameRoom extends DurableObject<Env> {
       return;
     }
 
-    if (!this.consumeMessageQuota(playerId)) {
-      this.sendError(ws, "RATE_LIMITED", "Demasiados mensajes seguidos.");
+    const parsed = parseRoomClientMessage(message);
+    if (!parsed.ok) {
+      // Los mensajes inválidos también consumen la cuota general para
+      // evitar que un cliente pueda inundar el Durable Object.
+      if (!this.consumeMessageQuota(playerId)) {
+        this.sendError(ws, "RATE_LIMITED", "Demasiados mensajes seguidos.");
+        return;
+      }
+      this.sendError(ws, parsed.code, parsed.message, parsed.requestId);
       return;
     }
 
-    const parsed = parseRoomClientMessage(message);
-    if (!parsed.ok) {
-      this.sendError(ws, parsed.code, parsed.message, parsed.requestId);
+    const isDrawing =
+      parsed.message.type === "DRAW_STROKE" || parsed.message.type === "DRAW_CLEAR";
+    const withinQuota = isDrawing
+      ? this.consumeDrawQuota(playerId)
+      : this.consumeMessageQuota(playerId);
+
+    if (!withinQuota) {
+      this.sendError(ws, "RATE_LIMITED", "Demasiados mensajes seguidos.");
       return;
     }
 
@@ -133,6 +188,15 @@ export class GameRoom extends DurableObject<Env> {
         return;
       case "HOST_KICK_PLAYER":
         await this.kickPlayer(playerId, parsed.message.targetPlayerId, parsed.message.requestId);
+        return;
+      case "DRAW_STROKE":
+        this.handleDrawStroke(ws, playerId, parsed.message.stroke);
+        return;
+      case "DRAW_CLEAR":
+        this.handleDrawClear(ws, playerId, parsed.message.requestId);
+        return;
+      case "CANVAS_REQUEST":
+        this.sendCanvasSnapshot(ws);
         return;
     }
   }
@@ -231,6 +295,10 @@ export class GameRoom extends DurableObject<Env> {
       now,
       now + EMPTY_ROOM_TTL_MS,
     );
+    // Un DO nuevo no debería tener lienzo, pero se limpia por si se
+    // reutiliza el identificador tras un cierre.
+    this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
+    this.ctx.storage.sql.exec("UPDATE canvas_state SET sequence = 0 WHERE id = 1");
 
     await this.scheduleNextAlarm();
     return json({ ok: true, created: true }, 201);
@@ -338,6 +406,7 @@ export class GameRoom extends DurableObject<Env> {
       );
     }
     this.broadcastSnapshots();
+    this.sendCanvasSnapshot(server);
 
     await this.scheduleNextAlarm();
     return new Response(null, { status: 101, webSocket: client });
@@ -419,6 +488,68 @@ export class GameRoom extends DurableObject<Env> {
     });
     this.broadcastSnapshots();
     await this.scheduleNextAlarm();
+  }
+
+  private handleDrawStroke(ws: WebSocket, playerId: string, input: DrawStrokeInput): void {
+    if (this.authorizeDrawer(ws, playerId) === null) return;
+
+    const stroke = this.ctx.storage.transactionSync((): CanvasStroke => {
+      const sequence = this.nextCanvasSequence();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO canvas_strokes (sequence, stroke_id, tool, color, width, points)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        sequence,
+        input.strokeId,
+        input.tool,
+        input.color,
+        input.width,
+        JSON.stringify(input.points),
+      );
+      // Se conservan como máximo CANVAS_MAX_STROKES trazos recientes.
+      this.ctx.storage.sql.exec(
+        "DELETE FROM canvas_strokes WHERE sequence <= ?",
+        sequence - CANVAS_MAX_STROKES,
+      );
+      this.touchLobby();
+      return { ...input, sequence };
+    });
+
+    this.broadcast({ type: "DRAW_EVENT", version: ROOM_PROTOCOL_VERSION, stroke });
+  }
+
+  private handleDrawClear(ws: WebSocket, playerId: string, requestId?: string): void {
+    if (this.authorizeDrawer(ws, playerId, requestId) === null) return;
+
+    const sequence = this.ctx.storage.transactionSync(() => {
+      const next = this.nextCanvasSequence();
+      this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
+      this.touchLobby();
+      return next;
+    });
+
+    this.broadcast({ type: "CANVAS_CLEARED", version: ROOM_PROTOCOL_VERSION, sequence });
+  }
+
+  /** Durante la Fase 2 el anfitrión es el dibujante de práctica. */
+  private authorizeDrawer(
+    ws: WebSocket,
+    playerId: string,
+    requestId?: string,
+  ): LobbyRow | null {
+    const lobby = this.readLobby();
+    if (lobby === null) return null;
+
+    if (lobby.status !== "WAITING") {
+      this.sendError(ws, "ROOM_CLOSED", "La sala ya no está abierta.", requestId);
+      return null;
+    }
+
+    if (playerId !== lobby.host_player_id) {
+      this.sendError(ws, "FORBIDDEN", "Solo el dibujante puede dibujar.", requestId);
+      return null;
+    }
+
+    return lobby;
   }
 
   private async handleDisconnect(ws: WebSocket): Promise<void> {
@@ -519,6 +650,7 @@ export class GameRoom extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "UPDATE lobby SET status = 'CLOSED', expires_at = NULL, host_grace_until = NULL WHERE id = 1",
     );
+    this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
 
     await this.env.DB.prepare("UPDATE rooms SET status = 'closed', closed_at = ? WHERE id = ?")
       .bind(Date.now(), lobby.room_id)
@@ -553,6 +685,64 @@ export class GameRoom extends DurableObject<Env> {
          FROM members ORDER BY joined_at ASC`,
       )
       .toArray();
+  }
+
+  private readCanvasSequence(): number {
+    const row = this.ctx.storage.sql
+      .exec<CanvasStateRow>("SELECT sequence FROM canvas_state WHERE id = 1")
+      .toArray()[0];
+    return row?.sequence ?? 0;
+  }
+
+  private nextCanvasSequence(): number {
+    const next = this.readCanvasSequence() + 1;
+    this.ctx.storage.sql.exec("UPDATE canvas_state SET sequence = ? WHERE id = 1", next);
+    return next;
+  }
+
+  private readCanvasStrokes(): CanvasStroke[] {
+    return this.ctx.storage.sql
+      .exec<CanvasStrokeRow>(
+        `SELECT sequence, stroke_id, tool, color, width, points
+         FROM canvas_strokes ORDER BY sequence ASC`,
+      )
+      .toArray()
+      .map((row) => ({
+        sequence: row.sequence,
+        strokeId: row.stroke_id,
+        tool: row.tool === "eraser" ? "eraser" : "pen",
+        color: row.color,
+        width: row.width,
+        points: JSON.parse(row.points) as DrawPoint[],
+      }));
+  }
+
+  private sendCanvasSnapshot(ws: WebSocket): void {
+    const lobby = this.readLobby();
+    if (lobby === null) return;
+
+    this.send(ws, {
+      type: "CANVAS_SNAPSHOT",
+      version: ROOM_PROTOCOL_VERSION,
+      drawerId: lobby.status === "WAITING" ? lobby.host_player_id : null,
+      sequence: this.readCanvasSequence(),
+      strokes: this.fitSnapshotStrokes(this.readCanvasStrokes()),
+    });
+  }
+
+  /** Conserva los trazos más recientes que caben en el presupuesto. */
+  private fitSnapshotStrokes(strokes: CanvasStroke[]): CanvasStroke[] {
+    let total = 0;
+    let firstIndex = strokes.length;
+
+    for (let index = strokes.length - 1; index >= 0; index -= 1) {
+      const size = JSON.stringify(strokes[index]).length + 1;
+      if (total + size > CANVAS_SNAPSHOT_MAX_BYTES) break;
+      total += size;
+      firstIndex = index;
+    }
+
+    return firstIndex === 0 ? strokes : strokes.slice(firstIndex);
   }
 
   private touchLobby(): void {
@@ -643,13 +833,20 @@ export class GameRoom extends DurableObject<Env> {
     members: MemberRow[],
     playerId: string,
   ): RoomServerMessage {
+    const drawerId = lobby.status === "WAITING" ? lobby.host_player_id : null;
+
     return {
       type: "ROOM_SNAPSHOT",
       version: ROOM_PROTOCOL_VERSION,
       code: lobby.code,
       status: lobby.status,
       capacity: lobby.capacity,
-      you: { playerId, isHost: playerId === lobby.host_player_id },
+      you: {
+        playerId,
+        isHost: playerId === lobby.host_player_id,
+        canDraw: playerId === drawerId,
+      },
+      drawerId,
       players: this.toViews(members, lobby),
       serverTime: Date.now(),
     };
@@ -737,15 +934,27 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   private consumeMessageQuota(playerId: string): boolean {
+    return this.consumeQuota(this.messageWindows, playerId, MESSAGE_LIMIT);
+  }
+
+  private consumeDrawQuota(playerId: string): boolean {
+    return this.consumeQuota(this.drawWindows, playerId, DRAW_MESSAGE_LIMIT);
+  }
+
+  private consumeQuota(
+    windows: Map<string, { count: number; resetAt: number }>,
+    playerId: string,
+    limit: number,
+  ): boolean {
     const now = Date.now();
-    const window = this.messageWindows.get(playerId);
+    const window = windows.get(playerId);
 
     if (window === undefined || window.resetAt <= now) {
-      this.messageWindows.set(playerId, { count: 1, resetAt: now + MESSAGE_WINDOW_MS });
+      windows.set(playerId, { count: 1, resetAt: now + MESSAGE_WINDOW_MS });
       return true;
     }
 
-    if (window.count >= MESSAGE_LIMIT) return false;
+    if (window.count >= limit) return false;
 
     window.count += 1;
     return true;

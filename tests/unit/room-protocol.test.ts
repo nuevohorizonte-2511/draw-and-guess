@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   parseRoomClientMessage,
+  ROOM_MAX_LOBBY_MESSAGE_BYTES,
   ROOM_MAX_MESSAGE_BYTES,
   ROOM_PROTOCOL_VERSION,
 } from "../../shared/room-protocol";
@@ -9,6 +10,17 @@ import {
 function payload(value: unknown): string {
   return JSON.stringify(value);
 }
+
+const validStroke = {
+  strokeId: "stroke_1",
+  tool: "pen" as const,
+  color: "#1b2433",
+  width: 4,
+  points: [
+    { x: 1.25, y: 2 },
+    { x: 3, y: 4 },
+  ],
+};
 
 describe("parseRoomClientMessage", () => {
   it("acepta PING y descarta campos extra", () => {
@@ -111,6 +123,109 @@ describe("parseRoomClientMessage", () => {
     expect(parseRoomClientMessage(oversized)).toMatchObject({
       ok: false,
       code: "MESSAGE_TOO_LARGE",
+    });
+  });
+
+  it("mantiene el límite de 1 KiB para los mensajes del lobby", () => {
+    const big = payload({
+      type: "PING",
+      version: 1,
+      padding: "a".repeat(ROOM_MAX_LOBBY_MESSAGE_BYTES),
+    });
+    expect(parseRoomClientMessage(big)).toMatchObject({
+      ok: false,
+      code: "MESSAGE_TOO_LARGE",
+    });
+  });
+});
+
+describe("parseRoomClientMessage: dibujo", () => {
+  it("acepta DRAW_STROKE y descarta campos extra", () => {
+    const result = parseRoomClientMessage(
+      payload({ type: "DRAW_STROKE", version: 1, stroke: validStroke, extra: true }),
+    );
+    expect(result).toEqual({
+      ok: true,
+      message: { type: "DRAW_STROKE", version: 1, stroke: validStroke },
+    });
+  });
+
+  it("permite lotes de trazo de más de 1 KiB", () => {
+    const points = Array.from({ length: 120 }, (_, index) => ({
+      x: index * 5,
+      y: index,
+    }));
+    const raw = payload({
+      type: "DRAW_STROKE",
+      version: 1,
+      stroke: { ...validStroke, points },
+    });
+    expect(raw.length).toBeGreaterThan(ROOM_MAX_LOBBY_MESSAGE_BYTES);
+    expect(raw.length).toBeLessThan(ROOM_MAX_MESSAGE_BYTES);
+    expect(parseRoomClientMessage(raw)).toMatchObject({ ok: true });
+  });
+
+  it("rechaza trazos con herramienta, color o grosor inválidos", () => {
+    const invalidValues = [
+      { tool: "brush" },
+      { color: "red" },
+      { width: 0 },
+      { width: 33 },
+      { width: 3.5 },
+      { strokeId: "" },
+      { strokeId: "a".repeat(65) },
+    ];
+
+    for (const change of invalidValues) {
+      const result = parseRoomClientMessage(
+        payload({
+          type: "DRAW_STROKE",
+          version: 1,
+          stroke: { ...validStroke, ...change },
+        }),
+      );
+      expect(result, JSON.stringify(change)).toMatchObject({
+        ok: false,
+        code: "BAD_MESSAGE",
+      });
+    }
+  });
+
+  it("rechaza lotes vacíos, demasiado grandes o con puntos fuera de límites", () => {
+    const invalidPoints = [
+      [],
+      Array.from({ length: 257 }, () => ({ x: 1, y: 1 })),
+      [{ x: -1, y: 0 }],
+      [{ x: 1001, y: 0 }],
+      [{ x: 0, y: 601 }],
+      [{ x: "1", y: 2 }],
+    ];
+
+    for (const points of invalidPoints) {
+      const result = parseRoomClientMessage(
+        payload({
+          type: "DRAW_STROKE",
+          version: 1,
+          stroke: { ...validStroke, points },
+        }),
+      );
+      expect(result).toMatchObject({ ok: false, code: "BAD_MESSAGE" });
+    }
+  });
+
+  it("acepta DRAW_CLEAR con requestId y CANVAS_REQUEST", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({ type: "DRAW_CLEAR", version: 1, requestId: "clear-1" }),
+      ),
+    ).toEqual({
+      ok: true,
+      message: { type: "DRAW_CLEAR", version: 1, requestId: "clear-1" },
+    });
+
+    expect(parseRoomClientMessage(payload({ type: "CANVAS_REQUEST", version: 1 }))).toEqual({
+      ok: true,
+      message: { type: "CANVAS_REQUEST", version: 1 },
     });
   });
 });

@@ -186,6 +186,14 @@ dimensiones de pantalla.
 El servidor aceptará eventos de dibujo únicamente del dibujante activo.
 Los lotes tendrán límites de tamaño, cantidad de puntos y frecuencia.
 
+**Fase 2 implementada como lienzo de práctica.** Mientras la sala está en
+`WAITING`, el anfitrión dibuja y el resto observa. Lienzo lógico
+1000 × 600, pincel, ocho colores, grosor 1–32, borrador y limpiar.
+Todavía no hay deshacer, formas ni relleno. Los trazos se agrupan por
+lotes, se validan en servidor y se guardan de forma efímera en SQLite del
+Durable Object (máximo 1200) para recuperarlos al reconectar. El rol de
+dibujante por turno se implementará en la Fase 3.
+
 ### 6.8 Chat y respuestas
 
 -   El chat permite enviar respuestas y mensajes breves.
@@ -284,7 +292,10 @@ duración antes del lanzamiento público.
 -   Aislamiento entre salas.
 -   Validación de mensajes y límites de frecuencia.
 -   Errores visibles y comprensibles.
--   No almacenar trazos históricos salvo necesidad explícita.
+-   No almacenar trazos históricos salvo necesidad explícita. El lienzo
+    de la Fase 2 es efímero: vive en SQLite del DO, con tope de 1200
+    trazos, y se borra al limpiar o cerrar la sala; nunca se escribe en
+    D1.
 -   No registrar la palabra secreta en logs de cliente.
 -   Accesibilidad básica: contraste, foco visible, etiquetas y controles
     táctiles.

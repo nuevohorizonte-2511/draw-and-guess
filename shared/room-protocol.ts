@@ -1,13 +1,28 @@
 /**
- * Protocolo de lobby (Fase 1).
+ * Protocolo de sala (Fases 1 y 2).
  *
  * Compartido por Worker, Durable Object, React y pruebas. Todos los
  * mensajes llevan `type` y `version`; el servidor valida siempre.
  */
 
+import {
+  CANVAS_MAX_POINTS_PER_BATCH,
+  isValidDrawColor,
+  isValidDrawPoint,
+  isValidDrawWidth,
+  isValidStrokeId,
+  type CanvasStroke,
+  type DrawPoint,
+  type DrawStrokeInput,
+  type DrawTool,
+} from "./canvas";
+
 export const ROOM_PROTOCOL_VERSION = 1;
 export const ROOM_CAPACITY = 12;
-export const ROOM_MAX_MESSAGE_BYTES = 1024;
+/** Límite absoluto; los mensajes de dibujo pueden ocupar hasta 8 KiB. */
+export const ROOM_MAX_MESSAGE_BYTES = 8 * 1024;
+/** Los mensajes que no son de dibujo mantienen el límite de la Fase 1. */
+export const ROOM_MAX_LOBBY_MESSAGE_BYTES = 1024;
 export const ROOM_MAX_ID_LENGTH = 64;
 
 export const ROOM_CLOSE_CODES = {
@@ -46,7 +61,10 @@ export type RoomErrorCode =
 export type RoomClientMessage =
   | { type: "PING"; version: 1 }
   | { type: "LEAVE_ROOM"; version: 1 }
-  | { type: "HOST_KICK_PLAYER"; version: 1; requestId?: string; targetPlayerId: string };
+  | { type: "HOST_KICK_PLAYER"; version: 1; requestId?: string; targetPlayerId: string }
+  | { type: "DRAW_CLEAR"; version: 1; requestId?: string }
+  | { type: "DRAW_STROKE"; version: 1; stroke: DrawStrokeInput }
+  | { type: "CANVAS_REQUEST"; version: 1 };
 
 export type RoomServerMessage =
   | {
@@ -55,7 +73,8 @@ export type RoomServerMessage =
       code: string;
       status: RoomStatus;
       capacity: number;
-      you: { playerId: string; isHost: boolean };
+      you: { playerId: string; isHost: boolean; canDraw: boolean };
+      drawerId: string | null;
       players: RoomPlayerView[];
       serverTime: number;
     }
@@ -70,6 +89,15 @@ export type RoomServerMessage =
   | { type: "HOST_CHANGED"; version: 1; hostPlayerId: string; players: RoomPlayerView[] }
   | { type: "ROOM_CLOSED"; version: 1; reason: "expired" | "closed_by_host" }
   | { type: "PONG"; version: 1; serverTime: number }
+  | { type: "DRAW_EVENT"; version: 1; stroke: CanvasStroke }
+  | { type: "CANVAS_CLEARED"; version: 1; sequence: number }
+  | {
+      type: "CANVAS_SNAPSHOT";
+      version: 1;
+      drawerId: string | null;
+      sequence: number;
+      strokes: CanvasStroke[];
+    }
   | {
       type: "ERROR";
       version: 1;
@@ -94,9 +122,36 @@ function optionalRequestId(value: unknown): string | undefined {
     : undefined;
 }
 
+function parseDrawStroke(value: unknown): DrawStrokeInput | null {
+  if (!isRecord(value)) return null;
+
+  const { strokeId, tool, color, width, points } = value;
+  if (!isValidStrokeId(strokeId)) return null;
+  if (tool !== "pen" && tool !== "eraser") return null;
+  if (!isValidDrawColor(color)) return null;
+  if (!isValidDrawWidth(width)) return null;
+  if (
+    !Array.isArray(points) ||
+    points.length === 0 ||
+    points.length > CANVAS_MAX_POINTS_PER_BATCH ||
+    !points.every(isValidDrawPoint)
+  ) {
+    return null;
+  }
+
+  return {
+    strokeId,
+    tool: tool as DrawTool,
+    color,
+    width,
+    points: (points as DrawPoint[]).map((point) => ({ x: point.x, y: point.y })),
+  };
+}
+
 /** Valida en el borde: tamaño, esquema, versión y tipo. */
 export function parseRoomClientMessage(raw: string): RoomParseResult {
-  if (encoder.encode(raw).byteLength > ROOM_MAX_MESSAGE_BYTES) {
+  const byteLength = encoder.encode(raw).byteLength;
+  if (byteLength > ROOM_MAX_MESSAGE_BYTES) {
     return {
       ok: false,
       code: "MESSAGE_TOO_LARGE",
@@ -126,12 +181,53 @@ export function parseRoomClientMessage(raw: string): RoomParseResult {
     };
   }
 
+  // Solo los mensajes de dibujo pueden superar el límite del lobby.
+  if (data.type !== "DRAW_STROKE" && byteLength > ROOM_MAX_LOBBY_MESSAGE_BYTES) {
+    return {
+      ok: false,
+      code: "MESSAGE_TOO_LARGE",
+      message: `El mensaje supera ${ROOM_MAX_LOBBY_MESSAGE_BYTES} bytes.`,
+      requestId,
+    };
+  }
+
   if (data.type === "PING") {
     return { ok: true, message: { type: "PING", version: ROOM_PROTOCOL_VERSION } };
   }
 
   if (data.type === "LEAVE_ROOM") {
     return { ok: true, message: { type: "LEAVE_ROOM", version: ROOM_PROTOCOL_VERSION } };
+  }
+
+  if (data.type === "CANVAS_REQUEST") {
+    return { ok: true, message: { type: "CANVAS_REQUEST", version: ROOM_PROTOCOL_VERSION } };
+  }
+
+  if (data.type === "DRAW_CLEAR") {
+    return {
+      ok: true,
+      message: {
+        type: "DRAW_CLEAR",
+        version: ROOM_PROTOCOL_VERSION,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+    };
+  }
+
+  if (data.type === "DRAW_STROKE") {
+    const stroke = parseDrawStroke(data.stroke);
+    if (stroke === null) {
+      return {
+        ok: false,
+        code: "BAD_MESSAGE",
+        message: "El trazo no es válido.",
+        requestId,
+      };
+    }
+    return {
+      ok: true,
+      message: { type: "DRAW_STROKE", version: ROOM_PROTOCOL_VERSION, stroke },
+    };
   }
 
   if (data.type === "HOST_KICK_PLAYER") {

@@ -62,6 +62,25 @@ no-dibujantes. - No se aceptan trazos fuera de límites. - La reconexión
 recupera el lienzo. - No se transmiten imágenes completas en cada
 movimiento.
 
+**Estado (2026-12-05):** implementada y verificada en local. El lienzo
+de práctica usa un espacio lógico de 1000 × 600, pincel, colores, grosor,
+borrador y limpieza. Durante `WAITING` el anfitrión dibuja y el resto
+observa; la Fase 3 sustituirá ese rol por el dibujante del turno. El DO
+persiste lotes con secuencia, limita el historial a 1200 trazos y sirve
+un snapshot al reconectar. Las 55 pruebas unitarias pasan; la integración
+con `wrangler dev` supera 12 comprobaciones de lienzo y mantiene las 13
+del lobby. Los eventos de trazo no contienen imágenes y ocupan menos de
+1 KiB en la prueba.
+
+Criterios de aceptación cubiertos: dibujante y observador ven el mismo
+dibujo; los no-dibujantes reciben `FORBIDDEN`; los puntos fuera de
+límites reciben `BAD_MESSAGE`; la reconexión recupera el lienzo y la
+secuencia; solo se difunden deltas de puntos.
+
+**Verificación en preview (2026-12-05):** desplegada en el Worker
+`6e976f0c-47f3-463a-96e3-de85397e34b7`. La suite de integración del
+lienzo supera 12/12 comprobaciones también contra el preview.
+
 ### Fase 3 --- Partida individual
 
 Entregables: - Estados de partida. - Selección de palabra. -

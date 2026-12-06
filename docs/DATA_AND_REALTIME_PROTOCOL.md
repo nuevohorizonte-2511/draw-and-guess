@@ -1,9 +1,9 @@
 # Draw & Guess --- Modelo de datos y protocolo en tiempo real
 
-**Versión:** 1.1\
+**Versión:** 1.2\
 **Fecha:** 5 de diciembre de 2026\
-**Estado:** Contrato del lobby de la Fase 1 implementado; mensajes de partida
-sujetos a revisión en fases posteriores
+**Estado:** Contrato del lobby (Fase 1) y del lienzo (Fase 2) implementado;
+mensajes de partida sujetos a revisión en fases posteriores
 
 ## 1. Convenciones
 
@@ -196,17 +196,46 @@ fechas de gracia/expiración) y `members` (jugador, nombre, avatar,
 `WAITING` y `CLOSED`; el resto se añadirá con la partida. La capacidad es
 12 y cada jugador se identifica por el `playerId` derivado de la cookie.
 
+**Fase 2 implementada.** El lienzo se guarda en el mismo SQLite del
+Durable Object, sin migración D1:
+
+- `canvas_state`: una fila con la secuencia global del lienzo.
+- `canvas_strokes`: un registro por lote aceptado, con `sequence` como
+  clave primaria, `stroke_id`, `tool`, `color`, `width` y `points` como
+  JSON.
+
+Se conservan como máximo 1200 trazos recientes (`CANVAS_MAX_STROKES`). Al
+limpiar se vacía la tabla y se incrementa la secuencia; al cerrar la sala
+se vacía el lienzo. No se escribe cada punto en D1 ni se conserva el
+lienzo entre salas.
+
 ## 4. Mensajes cliente → servidor
 
 Todos los mensajes deben incluir `type`, `version` y un `requestId`
 cuando se necesite correlación.
 
-### 4.0 Mensajes del lobby implementados (Fase 1)
+### 4.0 Mensajes del lobby y del lienzo implementados (Fases 1 y 2)
 
 ``` json
 { "type": "PING", "version": 1 }
 { "type": "LEAVE_ROOM", "version": 1 }
 { "type": "HOST_KICK_PLAYER", "version": 1, "requestId": "req_130", "targetPlayerId": "uuid" }
+{
+  "type": "DRAW_STROKE",
+  "version": 1,
+  "stroke": {
+    "strokeId": "stroke_001",
+    "tool": "pen",
+    "color": "#1b2433",
+    "width": 4,
+    "points": [
+      { "x": 120.5, "y": 90.2 },
+      { "x": 123.1, "y": 92.7 }
+    ]
+  }
+}
+{ "type": "DRAW_CLEAR", "version": 1, "requestId": "req_126" }
+{ "type": "CANVAS_REQUEST", "version": 1 }
 ```
 
 - `PING`: responde `PONG` con `serverTime`.
@@ -214,10 +243,33 @@ cuando se necesite correlación.
   código 1000.
 - `HOST_KICK_PLAYER`: solo el anfitrión puede ejecutarlo. El objetivo
   debe seguir en la sala y no puede ser el propio anfitrión.
+- `DRAW_STROKE`: solo el dibujante puede enviarlo. El `stroke` va
+  anidado y no incluye `sequence`: el servidor asigna la secuencia
+  definitiva y responde con `DRAW_EVENT`. `tool` es `pen` o `eraser`;
+  `color` debe ser `#rrggbb` en minúsculas; `width` es un entero de 1 a
+  32; `strokeId` usa de 1 a 64 caracteres `A-Z`, `a-z`, `0-9`, `_` o `-`.
+- `DRAW_CLEAR`: solo el dibujante puede ejecutarlo. Vacía el lienzo,
+  incrementa la secuencia y difunde `CANVAS_CLEARED`.
+- `CANVAS_REQUEST`: pide un `CANVAS_SNAPSHOT` al servidor. El cliente lo
+  usa al detectar un hueco de secuencia.
 
-El servidor valida JSON, tamaño máximo (1024 bytes), `version: 1` y el
-esquema antes de actuar. Los mensajes 4.1–4.10 describen el contrato
-previsto para las fases de partida y todavía no están implementados.
+Durante `WAITING` el dibujante es el anfitrión (lienzo de práctica). La
+Fase 3 sustituirá esta regla por el dibujante del turno.
+
+Límites y validación del servidor:
+
+- Mensaje máximo absoluto: 8 KiB (`ROOM_MAX_MESSAGE_BYTES`).
+- Mensajes que no son `DRAW_STROKE`: 1 KiB (`ROOM_MAX_LOBBY_MESSAGE_BYTES`).
+- Máximo 256 puntos por lote (`CANVAS_MAX_POINTS_PER_BATCH`).
+- Puntos finitos dentro de 0–1000 en X y 0–600 en Y.
+- Rate limit: 150 mensajes de dibujo y 30 mensajes generales por jugador
+  cada 10 s. Los mensajes inválidos consumen la cuota general.
+- Los trazos se guardan por lote en el Durable Object, nunca en D1.
+
+El servidor valida JSON, tamaño, `version: 1` y el esquema antes de
+actuar. Los mensajes 4.1–4.10 describen el resto del contrato previsto
+para las fases de partida; `DRAW_STROKE` y `DRAW_CLEAR` ya están
+implementados con el esquema de esta sección.
 
 ### 4.1 `CHAT_MESSAGE`
 
@@ -245,29 +297,13 @@ El cliente no envía `isCorrect`, `points` ni `playerId` como autoridad.
 
 ### 4.3 `DRAW_STROKE`
 
-``` json
-{
-  "type": "DRAW_STROKE",
-  "version": 1,
-  "strokeId": "stroke_001",
-  "sequence": 14,
-  "tool": "pen",
-  "color": "#202020",
-  "width": 5,
-  "points": [
-    { "x": 120.5, "y": 90.2 },
-    { "x": 123.1, "y": 92.7 }
-  ],
-  "completed": false
-}
-```
-
-El servidor debe ignorar o rechazar `sequence` del cliente si no
-coincide con el flujo esperado; preferiblemente asignará la secuencia
-definitiva. Validar: - solo dibujante activo; - fase `DRAWING`; - color
-hexadecimal permitido; - ancho dentro del rango; - puntos finitos dentro
-del lienzo lógico; - máximo de puntos por mensaje; - máximo de bytes; -
-frecuencia por conexión.
+Implementado en la Fase 2 con el esquema de la sección 4.0. El cliente no
+envía `sequence` ni `completed`; el servidor asigna la secuencia y emite
+un `DRAW_EVENT` por cada lote aceptado. Se valida: - solo dibujante
+activo; - sala en `WAITING` durante la Fase 2; - color hexadecimal; -
+ancho dentro del rango; - puntos finitos dentro del lienzo lógico; -
+máximo de puntos por mensaje; - máximo de bytes; - frecuencia por
+conexión.
 
 ### 4.4 `DRAW_UNDO`
 
@@ -280,6 +316,10 @@ frecuencia por conexión.
 ```
 
 ### 4.5 `DRAW_CLEAR`
+
+Implementado en la Fase 2 con `requestId?`. Solo el dibujante puede
+ejecutarlo; el servidor vacía la tabla de trazos, incrementa la secuencia
+y difunde `CANVAS_CLEARED`.
 
 ``` json
 {
@@ -353,16 +393,27 @@ El servidor aplica una lista blanca de propiedades y rangos.
 
 ## 5. Mensajes servidor → cliente
 
-### 5.0 Mensajes del lobby implementados (Fase 1)
+### 5.0 Mensajes del lobby y del lienzo implementados (Fases 1 y 2)
 
-- `ROOM_SNAPSHOT`: `{ code, status, capacity, you: { playerId, isHost },
-  players, serverTime }`. Se envía al conectar, al cambiar la presencia y
-  al transferir el anfitrión.
+- `ROOM_SNAPSHOT`: `{ code, status, capacity, you: { playerId, isHost,
+  canDraw }, drawerId, players, serverTime }`. Se envía al conectar, al
+  cambiar la presencia y al transferir el anfitrión. `drawerId` y
+  `you.canDraw` identifican al dibujante de práctica.
 - `PLAYER_JOINED`: `{ player, players }` para el resto del lobby.
 - `PLAYER_LEFT`: `{ playerId, reason: "left" | "disconnected" | "kicked",
   players }`.
 - `HOST_CHANGED`: `{ hostPlayerId, players }` tras la gracia de 60 s.
 - `ROOM_CLOSED`: `{ reason: "expired" | "closed_by_host" }`.
+- `DRAW_EVENT`: `{ stroke }`, donde `stroke` es el trazo validado con la
+  `sequence` asignada por el servidor. Se difunde a todos, incluido el
+  emisor, para que la secuencia sea idéntica en todos los clientes.
+- `CANVAS_CLEARED`: `{ sequence }`. Confirma la limpieza y avanza la
+  secuencia.
+- `CANVAS_SNAPSHOT`: `{ drawerId, sequence, strokes }`. Se envía solo al
+  socket nuevo, después de `ROOM_SNAPSHOT`, o como respuesta a
+  `CANVAS_REQUEST`. `strokes` contiene los trazos confirmados en orden.
+  Si el historial acumulado supera el presupuesto de 512 KiB, se envían
+  los trazos más recientes.
 - `PONG`: `{ serverTime }`.
 - `ERROR`: `{ code, message, requestId? }` con códigos estables
   (`BAD_JSON`, `BAD_MESSAGE`, `UNSUPPORTED_VERSION`, `MESSAGE_TOO_LARGE`,
@@ -370,7 +421,8 @@ El servidor aplica una lista blanca de propiedades y rangos.
 
 Cada `RoomPlayerView` es `{ id, displayName, avatarId, isHost, connected }`.
 Los mensajes 5.1–5.15 siguientes describen el contrato de partida y
-todavía no están implementados.
+todavía no están implementados, salvo `DRAW_EVENT` (5.7), que ya usa el
+esquema de `CANVAS_SNAPSHOT`/`DRAW_STROKE`.
 
 Códigos de cierre WebSocket del lobby:
 
@@ -435,8 +487,25 @@ Para los adivinadores:
 
 ### 5.7 `DRAW_EVENT`
 
-Evento validado y con secuencia asignada por servidor. Distribuir a
-todos excepto al emisor si la reproducción local ya se realizó.
+Implementado en la Fase 2. Evento validado y con secuencia asignada por
+servidor. Se distribuye también al emisor: el trazo local ya se dibujó de
+forma optimista y el eco es visualmente idempotente, lo que mantiene la
+misma secuencia en todos los clientes.
+
+``` json
+{
+  "type": "DRAW_EVENT",
+  "version": 1,
+  "stroke": {
+    "strokeId": "stroke_001",
+    "sequence": 14,
+    "tool": "pen",
+    "color": "#1b2433",
+    "width": 4,
+    "points": [{ "x": 120.5, "y": 90.2 }]
+  }
+}
+```
 
 ### 5.8 `CHAT_EVENT`
 
