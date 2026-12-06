@@ -4,16 +4,16 @@ Juego web privado multijugador de dibujo y adivinanza.
 
 ## Estado
 
-**Fase 0 verificada en local y en el preview desplegado. Fase 1 implementada y verificada en
-local; pendiente de migración remota y despliegue.** El repositorio contiene React + TypeScript +
-Vite, el Worker, Durable Objects con SQLite, D1 y el lobby en tiempo real de la Fase 1. La lógica
-de partida (dibujo, palabras y puntuación) todavía no está implementada.
+**Fase 0 verificada en local y en el preview. Fase 1 implementada, desplegada y verificada en
+local y en el preview.** El repositorio contiene React + TypeScript + Vite, el Worker, Durable
+Objects con SQLite, D1 y el lobby en tiempo real de la Fase 1. La lógica de partida (dibujo,
+palabras y puntuación) todavía no está implementada.
 
 - Fase 0: entorno y prueba de arquitectura — verificada, incluida la hibernación real del DO.
-- Fase 1: perfiles y salas privadas — implementada y verificada en local; falta desplegarla.
+- Fase 1: perfiles y salas privadas — desplegada y verificada en local y en el preview.
 - Fase 2: motor Canvas y WebSocket — siguiente.
 
-Preview (sigue ejecutando el build de la Fase 0 hasta completar el despliegue de la Fase 1):
+Preview de la Fase 1:
 
 ```text
 https://draw-and-guess-2511.iasdnuevohorizonte2511.workers.dev
@@ -113,10 +113,18 @@ Fase 1 (local, 2026-12-05):
 - Dos salas mantienen estado aislado y las cookies inválidas se rechazan.
 - D1 local aplica `0002_profiles_and_rooms.sql` y `schema_version = 2`.
 
+Fase 1 (preview, 2026-12-05):
+
+- `schema_version = 2` en la D1 remota.
+- Sesión anónima rechazada; cookie firmada `HttpOnly` y `Secure` emitida y verificada.
+- Sala privada creada y resuelta por código; WebSocket entrega el snapshot del lobby.
+- Las cookies falsas se rechazan.
+
 Limitaciones conocidas:
 
 - La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.
-- El despliegue remoto de la Fase 1 aún no se ha ejecutado.
+- Cerrar la pestaña sin pulsar **Salir de la sala** deja al jugador como desconectado y conserva
+  su sitio hasta que la sala se cierra por inactividad; es el precio de permitir reconexión.
 - El dibujo, las palabras y la puntuación pertenecen a fases posteriores.
 
 ## Estructura
@@ -154,17 +162,30 @@ El Worker desplegado se llama `draw-and-guess-2511` y usa
 `iasdnuevohorizonte2511.workers.dev` pertenece a la cuenta; `draw-and-guess.workers.dev` ya
 estaba ocupado, por eso el nombre del Worker lleva sufijo.
 
-Primera publicación de la Fase 1:
+La Fase 1 ya está publicada con la migración `0002` aplicada en la D1 remota y el secreto
+`SESSION_SIGNING_SECRET` configurado. El secreto obsoleto `POC_ACCESS_KEY` fue eliminado.
+
+Para volver a desplegar cambios:
 
 ```powershell
-npm.cmd run db:migrate:remote                       # aplica 0002 en D1 remota
-npx.cmd wrangler secret put SESSION_SIGNING_SECRET  # secreto de firma de sesión
 npm.cmd run deploy
-npx.cmd wrangler secret delete POC_ACCESS_KEY       # retirar el secreto de la Fase 0
 ```
 
-Sin `SESSION_SIGNING_SECRET`, `/api/session` responde 503 y el despliegue falla cerrado. La clave
-de la Fase 0 (`POC_ACCESS_KEY`) ya no se usa y debe eliminarse después de desplegar.
+Para rotar el secreto de sesión (invalida las sesiones emitidas):
+
+```powershell
+npx.cmd wrangler secret put SESSION_SIGNING_SECRET
+```
+
+En un entorno nuevo, el orden completo es:
+
+```powershell
+npm.cmd run db:migrate:remote
+npx.cmd wrangler secret put SESSION_SIGNING_SECRET
+npm.cmd run deploy
+```
+
+Sin `SESSION_SIGNING_SECRET`, `/api/session` responde 503 y el despliegue falla cerrado.
 
 ## Documentos
 

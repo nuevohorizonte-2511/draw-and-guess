@@ -431,14 +431,16 @@ funcionando tras cada evicción. El resto sigue pendiente.
     `https://draw-and-guess-2511.iasdnuevohorizonte2511.workers.dev`.
     El subdominio pertenece a la cuenta; el nombre del Worker lleva
     sufijo porque `draw-and-guess.workers.dev` estaba ocupado.
--   El preview ejecuta todavía el build de la Fase 0. Para publicar la
-    Fase 1 hay que aplicar `0002_profiles_and_rooms.sql` en la D1
-    remota, configurar `SESSION_SIGNING_SECRET` con
-    `wrangler secret put`, desplegar y retirar el antiguo secreto
-    `POC_ACCESS_KEY`.
+-   El preview ejecuta la Fase 1 desde el 2026-12-05. La D1 remota tiene
+    aplicada `0002_profiles_and_rooms.sql` (`schema_version = 2`) y el
+    Worker usa el secreto `SESSION_SIGNING_SECRET`; el antiguo
+    `POC_ACCESS_KEY` fue eliminado.
 -   La POC de la Fase 0 se retiró del código: ya no existen `/api/poc/*`
     ni `POC_ENABLED`. El DO de la Fase 1 conserva la Hibernation API y
     las alarmas para la expiración de salas y la transferencia de
     anfitrión.
+-   Verificación del preview: sesión anónima 401, cookie `HttpOnly` y
+    `Secure`, creación y búsqueda de sala, snapshot del lobby por
+    WebSocket y rechazo de cookies falsas.
 
 No asumir que el diseño es correcto hasta superar estas pruebas.
