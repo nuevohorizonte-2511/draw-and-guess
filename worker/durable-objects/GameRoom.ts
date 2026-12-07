@@ -7,15 +7,43 @@ import {
   type DrawStrokeInput,
 } from "../../shared/canvas";
 import {
+  CHAT_MAX_LENGTH,
+  ROUND_RESULTS_MS,
+  WORD_OPTIONS_COUNT,
+  WORD_SELECTION_MS,
+  buildWordMask,
+  countWordLetters,
+  normalizeGuess,
+  roundForTurn,
+  scoreForDrawer,
+  scoreForGuessOrder,
+  turnDrawerIndex,
+  type GamePhase,
+  type GameScoreView,
+  type GameSettings,
+  type GameView,
+  type RoundResultView,
+  type WordOptionView,
+} from "../../shared/game";
+import {
   parseRoomClientMessage,
   ROOM_CAPACITY,
   ROOM_CLOSE_CODES,
   ROOM_PROTOCOL_VERSION,
+  type ChatEventKind,
+  type ChatEventView,
   type RoomErrorCode,
   type RoomPlayerView,
   type RoomServerMessage,
   type RoomStatus,
 } from "../../shared/room-protocol";
+import {
+  hintDeadlines,
+  hintsForElapsed,
+  pickWordOptions,
+  type WordOption,
+} from "../game/logic";
+import { WORD_BANK } from "../game/words";
 
 const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
 const HOST_TRANSFER_GRACE_MS = 60 * 1000;
@@ -25,6 +53,7 @@ const MESSAGE_WINDOW_MS = 10_000;
 // El snapshot se recorta por el final si el lienzo acumulado supera este
 // tamaño; evita enviar mensajes WebSocket inmanejables tras un uso intenso.
 const CANVAS_SNAPSHOT_MAX_BYTES = 512 * 1024;
+const DEFAULT_AVATAR_ID = "zorro";
 
 interface LobbyRow extends Record<string, SqlStorageValue> {
   room_id: string;
@@ -45,6 +74,33 @@ interface MemberRow extends Record<string, SqlStorageValue> {
   joined_at: number;
   connected: number;
   last_seen_at: number;
+}
+
+interface GameRow extends Record<string, SqlStorageValue> {
+  id: number;
+  phase: GamePhase;
+  round: number;
+  total_turns: number;
+  rounds: number;
+  turn: number;
+  turn_seconds: number;
+  drawer_id: string;
+  word: string;
+  category: string;
+  options_json: string;
+  phase_ends_at: number | null;
+  revealed_json: string;
+  correct_json: string;
+  round_result_json: string | null;
+  winner_ids_json: string;
+  started_at: number;
+}
+
+interface GamePlayerRow extends Record<string, SqlStorageValue> {
+  player_id: string;
+  position: number;
+  points: number;
+  correct_guesses: number;
 }
 
 interface ConnectionAttachment {
@@ -77,9 +133,79 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+function parseStringArray(raw: string): string[] {
+  try {
+    const data: unknown = JSON.parse(raw);
+    return Array.isArray(data) ? data.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseNumberArray(raw: string): number[] {
+  try {
+    const data: unknown = JSON.parse(raw);
+    return Array.isArray(data)
+      ? data.filter((item): item is number => typeof item === "number" && Number.isInteger(item))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseOptions(raw: string): WordOption[] {
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (!Array.isArray(data)) return [];
+    return data.flatMap((item): WordOption[] => {
+      if (typeof item !== "object" || item === null) return [];
+      const record = item as Record<string, unknown>;
+      if (
+        typeof record.id !== "string" ||
+        typeof record.label !== "string" ||
+        typeof record.word !== "string" ||
+        typeof record.category !== "string"
+      ) {
+        return [];
+      }
+      return [
+        {
+          id: record.id,
+          label: record.label,
+          word: record.word,
+          category: record.category,
+        },
+      ];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function parseRoundResult(raw: string | null): RoundResultView | null {
+  if (raw === null) return null;
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (typeof data !== "object" || data === null) return null;
+    const record = data as Record<string, unknown>;
+    if (
+      typeof record.word !== "string" ||
+      !Array.isArray(record.correctPlayerIds) ||
+      typeof record.drawerPoints !== "number" ||
+      !Array.isArray(record.scores)
+    ) {
+      return null;
+    }
+    return data as RoundResultView;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Durable Object por sala. Autoridad del lobby: miembros, presencia,
- * anfitrión, capacidad y expiración.
+ * Durable Object por sala. Autoridad del lobby, del lienzo y de la partida
+ * individual: miembros, presencia, anfitrión, capacidad, turnos, palabra
+ * secreta, temporizador, respuestas y puntuación.
  */
 export class GameRoom extends DurableObject<Env> {
   private messageWindows = new Map<string, { count: number; resetAt: number }>();
@@ -126,6 +252,35 @@ export class GameRoom extends DurableObject<Env> {
            color TEXT NOT NULL,
            width INTEGER NOT NULL,
            points TEXT NOT NULL
+         )`,
+      );
+      this.ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS game (
+           id INTEGER PRIMARY KEY CHECK (id = 1),
+           phase TEXT NOT NULL,
+           round INTEGER NOT NULL,
+           total_turns INTEGER NOT NULL,
+           rounds INTEGER NOT NULL,
+           turn INTEGER NOT NULL,
+           turn_seconds INTEGER NOT NULL,
+           drawer_id TEXT NOT NULL,
+           word TEXT NOT NULL,
+           category TEXT NOT NULL,
+           options_json TEXT NOT NULL,
+           phase_ends_at INTEGER,
+           revealed_json TEXT NOT NULL,
+           correct_json TEXT NOT NULL,
+           round_result_json TEXT,
+           winner_ids_json TEXT NOT NULL,
+           started_at INTEGER NOT NULL
+         )`,
+      );
+      this.ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS game_players (
+           player_id TEXT PRIMARY KEY,
+           position INTEGER NOT NULL,
+           points INTEGER NOT NULL DEFAULT 0,
+           correct_guesses INTEGER NOT NULL DEFAULT 0
          )`,
       );
       this.ctx.storage.sql.exec(
@@ -189,6 +344,15 @@ export class GameRoom extends DurableObject<Env> {
       case "HOST_KICK_PLAYER":
         await this.kickPlayer(playerId, parsed.message.targetPlayerId, parsed.message.requestId);
         return;
+      case "HOST_START_MATCH":
+        await this.startMatch(playerId, parsed.message.settings, parsed.message.requestId);
+        return;
+      case "WORD_SELECT":
+        await this.selectWord(playerId, parsed.message.wordOptionId, parsed.message.requestId);
+        return;
+      case "CHAT_MESSAGE":
+        await this.handleChat(playerId, parsed.message.text);
+        return;
       case "DRAW_STROKE":
         this.handleDrawStroke(ws, playerId, parsed.message.stroke);
         return;
@@ -226,25 +390,43 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    const lobby = this.readLobby();
-    if (lobby === null) return;
+    // Varias transiciones pueden vencer a la vez si el DO estuvo inactivo.
+    for (let guard = 0; guard < 8; guard += 1) {
+      const lobby = this.readLobby();
+      if (lobby === null) return;
 
-    const now = Date.now();
+      const now = Date.now();
 
-    if (lobby.host_grace_until !== null && lobby.host_grace_until <= now) {
-      await this.resolveHostTransfer(lobby, now);
-    }
+      if (lobby.host_grace_until !== null && lobby.host_grace_until <= now) {
+        await this.resolveHostTransfer(lobby, now);
+      }
 
-    const current = this.readLobby();
-    if (current === null) return;
+      const game = this.readGame();
+      if (game !== null) {
+        if (game.phase === "DRAWING") this.maybeRevealHints(now);
 
-    if (
-      current.expires_at !== null &&
-      current.expires_at <= now &&
-      this.ctx.getWebSockets().length === 0
-    ) {
-      await this.closeRoom();
-      return;
+        const refreshed = this.readGame();
+        if (
+          refreshed !== null &&
+          refreshed.phase_ends_at !== null &&
+          refreshed.phase_ends_at <= now
+        ) {
+          if (this.advanceGame(now)) continue;
+        }
+      }
+
+      const current = this.readLobby();
+      if (
+        current !== null &&
+        current.expires_at !== null &&
+        current.expires_at <= now &&
+        this.ctx.getWebSockets().length === 0
+      ) {
+        await this.closeRoom();
+        return;
+      }
+
+      break;
     }
 
     await this.scheduleNextAlarm();
@@ -295,8 +477,10 @@ export class GameRoom extends DurableObject<Env> {
       now,
       now + EMPTY_ROOM_TTL_MS,
     );
-    // Un DO nuevo no debería tener lienzo, pero se limpia por si se
-    // reutiliza el identificador tras un cierre.
+    // Un DO nuevo no debería tener partida ni lienzo, pero se limpian por
+    // si se reutiliza el identificador tras un cierre.
+    this.ctx.storage.sql.exec("DELETE FROM game");
+    this.ctx.storage.sql.exec("DELETE FROM game_players");
     this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
     this.ctx.storage.sql.exec("UPDATE canvas_state SET sequence = 0 WHERE id = 1");
 
@@ -310,10 +494,12 @@ export class GameRoom extends DurableObject<Env> {
 
     const playerId = request.headers.get("x-player-id");
     const members = this.readMembers();
+    const game = this.readGame();
 
     return json({
       exists: true,
       status: lobby.status,
+      phase: game?.phase ?? null,
       playerCount: members.length,
       connectedCount: members.filter((member) => member.connected === 1).length,
       capacity: lobby.capacity,
@@ -355,17 +541,27 @@ export class GameRoom extends DurableObject<Env> {
       return this.rejectUpgrade(ROOM_CLOSE_CODES.notFound, "La sala no existe.");
     }
 
-    if (lobby.status !== "WAITING") {
+    if (lobby.status === "CLOSED") {
       return this.rejectUpgrade(ROOM_CLOSE_CODES.closed, "La sala ya está cerrada.");
     }
 
     const before = this.readMembers();
     const alreadyMember = before.some((member) => member.player_id === playerId);
-    if (!alreadyMember && before.length >= lobby.capacity) {
-      return this.rejectUpgrade(
-        ROOM_CLOSE_CODES.full,
-        "La sala ha alcanzado el máximo de jugadores.",
-      );
+
+    if (!alreadyMember) {
+      // Durante la partida solo pueden reconectarse los participantes.
+      if (lobby.status !== "WAITING") {
+        return this.rejectUpgrade(
+          ROOM_CLOSE_CODES.inProgress,
+          "La partida ya ha comenzado; solo pueden reconectarse sus participantes.",
+        );
+      }
+      if (before.length >= lobby.capacity) {
+        return this.rejectUpgrade(
+          ROOM_CLOSE_CODES.full,
+          "La sala ha alcanzado el máximo de jugadores.",
+        );
+      }
     }
 
     const result = this.joinMember(playerId, displayName, avatarId);
@@ -412,7 +608,7 @@ export class GameRoom extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  // --- Acciones ----------------------------------------------------------
+  // --- Acciones de lobby --------------------------------------------------
 
   private async kickPlayer(
     requesterId: string,
@@ -426,6 +622,19 @@ export class GameRoom extends DurableObject<Env> {
       const ws = this.socketFor(requesterId);
       if (ws !== null) {
         this.sendError(ws, "FORBIDDEN", "Solo el anfitrión puede expulsar jugadores.", requestId);
+      }
+      return;
+    }
+
+    if (lobby.status !== "WAITING") {
+      const ws = this.socketFor(requesterId);
+      if (ws !== null) {
+        this.sendError(
+          ws,
+          "BAD_STATE",
+          "No se puede expulsar jugadores durante la partida.",
+          requestId,
+        );
       }
       return;
     }
@@ -448,6 +657,7 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     this.ctx.storage.sql.exec("DELETE FROM members WHERE player_id = ?", targetPlayerId);
+    this.ctx.storage.sql.exec("DELETE FROM game_players WHERE player_id = ?", targetPlayerId);
     this.touchLobby();
 
     for (const socket of this.socketsOf(targetPlayerId)) {
@@ -472,7 +682,35 @@ export class GameRoom extends DurableObject<Env> {
     const member = this.readMembers().find((row) => row.player_id === playerId);
     if (member === undefined) return;
 
+    const game = this.readGame();
+    const matchActive = game !== null && game.phase !== "MATCH_RESULTS";
+
+    if (matchActive) {
+      // Abandonar a mitad de partida rompería el orden de turnos. Se
+      // conserva al jugador para que pueda reconectarse y el turno se
+      // cierra por tiempo si no vuelve.
+      this.ctx.storage.sql.exec(
+        "UPDATE members SET connected = 0, last_seen_at = ? WHERE player_id = ?",
+        Date.now(),
+        playerId,
+      );
+      for (const socket of this.socketsOf(playerId)) {
+        this.closeQuietly(socket, 1000, "Salida durante la partida");
+      }
+      this.broadcast({
+        type: "PLAYER_LEFT",
+        version: ROOM_PROTOCOL_VERSION,
+        playerId,
+        reason,
+        players: this.toViews(this.readMembers(), lobby),
+      });
+      this.broadcastSnapshots();
+      await this.scheduleNextAlarm();
+      return;
+    }
+
     this.ctx.storage.sql.exec("DELETE FROM members WHERE player_id = ?", playerId);
+    this.ctx.storage.sql.exec("DELETE FROM game_players WHERE player_id = ?", playerId);
     this.touchLobby();
 
     for (const socket of this.socketsOf(playerId)) {
@@ -489,6 +727,434 @@ export class GameRoom extends DurableObject<Env> {
     this.broadcastSnapshots();
     await this.scheduleNextAlarm();
   }
+
+  // --- Acciones de partida ------------------------------------------------
+
+  private async startMatch(
+    playerId: string,
+    settings: GameSettings,
+    requestId?: string,
+  ): Promise<void> {
+    const lobby = this.readLobby();
+    if (lobby === null) return;
+
+    const ws = this.socketFor(playerId);
+    if (lobby.host_player_id !== playerId) {
+      if (ws !== null) {
+        this.sendError(ws, "FORBIDDEN", "Solo el anfitrión puede iniciar la partida.", requestId);
+      }
+      return;
+    }
+
+    if (lobby.status !== "WAITING" && lobby.status !== "MATCH_RESULTS") {
+      if (ws !== null) {
+        this.sendError(ws, "BAD_STATE", "La partida ya está en curso.", requestId);
+      }
+      return;
+    }
+
+    // Solo participan los jugadores conectados en el momento de iniciar.
+    const participants = this.readMembers()
+      .filter((member) => member.connected === 1)
+      .sort((a, b) => a.joined_at - b.joined_at);
+
+    if (participants.length < 2) {
+      if (ws !== null) {
+        this.sendError(
+          ws,
+          "NOT_ENOUGH_PLAYERS",
+          "Se necesitan al menos dos jugadores conectados para jugar.",
+          requestId,
+        );
+      }
+      return;
+    }
+
+    const now = Date.now();
+    const options = pickWordOptions(WORD_BANK, WORD_OPTIONS_COUNT);
+    const firstDrawer = participants[0];
+    if (options.length < WORD_OPTIONS_COUNT || firstDrawer === undefined) {
+      if (ws !== null) {
+        this.sendError(ws, "BAD_STATE", "No se pudo preparar la partida.", requestId);
+      }
+      return;
+    }
+
+    const totalTurns = settings.rounds * participants.length;
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM game");
+      this.ctx.storage.sql.exec("DELETE FROM game_players");
+
+      for (const [position, participant] of participants.entries()) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO game_players (player_id, position, points, correct_guesses)
+           VALUES (?, ?, 0, 0)`,
+          participant.player_id,
+          position,
+        );
+      }
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO game
+           (id, phase, round, total_turns, rounds, turn, turn_seconds, drawer_id, word, category,
+            options_json, phase_ends_at, revealed_json, correct_json, round_result_json,
+            winner_ids_json, started_at)
+         VALUES (1, 'WORD_SELECTION', 1, ?, ?, 0, ?, ?, '', '', ?, ?, '[]', '[]', NULL, '[]', ?)`,
+        totalTurns,
+        settings.rounds,
+        settings.turnSeconds,
+        firstDrawer.player_id,
+        JSON.stringify(options),
+        now + WORD_SELECTION_MS,
+        now,
+      );
+      this.ctx.storage.sql.exec("UPDATE lobby SET status = 'WORD_SELECTION' WHERE id = 1");
+    });
+
+    this.resetCanvasAndBroadcast();
+    this.broadcastSnapshots();
+    this.broadcastSystemChat("La partida ha comenzado.");
+    await this.scheduleNextAlarm();
+  }
+
+  private async selectWord(
+    playerId: string,
+    wordOptionId: string,
+    requestId?: string,
+  ): Promise<void> {
+    const game = this.readGame();
+    const ws = this.socketFor(playerId);
+
+    if (game === null) {
+      if (ws !== null) this.sendError(ws, "BAD_STATE", "No hay una partida activa.", requestId);
+      return;
+    }
+
+    if (game.phase !== "WORD_SELECTION") {
+      if (ws !== null) {
+        this.sendError(ws, "BAD_STATE", "No es el momento de elegir palabra.", requestId);
+      }
+      return;
+    }
+
+    if (game.drawer_id !== playerId) {
+      if (ws !== null) {
+        this.sendError(ws, "FORBIDDEN", "Solo el dibujante elige la palabra.", requestId);
+      }
+      return;
+    }
+
+    const option = parseOptions(game.options_json).find((item) => item.id === wordOptionId);
+    if (option === undefined) {
+      if (ws !== null) this.sendError(ws, "BAD_MESSAGE", "Esa opción no está disponible.", requestId);
+      return;
+    }
+
+    this.beginDrawing(option, Date.now());
+    await this.scheduleNextAlarm();
+  }
+
+  private async handleChat(playerId: string, text: string): Promise<void> {
+    const lobby = this.readLobby();
+    if (lobby === null) return;
+
+    const member = this.readMembers().find((row) => row.player_id === playerId);
+    if (member === undefined) return;
+
+    const game = this.readGame();
+    if (game !== null && game.phase === "DRAWING" && game.drawer_id !== playerId) {
+      this.handleGuess(playerId, member, game, text);
+      await this.scheduleNextAlarm();
+      return;
+    }
+
+    this.broadcastChat({
+      id: crypto.randomUUID(),
+      playerId,
+      displayName: member.display_name,
+      text: text.slice(0, CHAT_MAX_LENGTH),
+      kind: "chat",
+      at: Date.now(),
+    });
+  }
+
+  private handleGuess(
+    playerId: string,
+    member: MemberRow,
+    game: GameRow,
+    text: string,
+  ): void {
+    const gamePlayers = this.readGamePlayers();
+    const gamePlayer = gamePlayers.find((row) => row.player_id === playerId);
+    const correct = parseStringArray(game.correct_json);
+
+    // Los espectadores y quienes ya acertaron solo pueden chatear.
+    if (gamePlayer === undefined || correct.includes(playerId)) {
+      this.broadcastChat({
+        id: crypto.randomUUID(),
+        playerId,
+        displayName: member.display_name,
+        text: text.slice(0, CHAT_MAX_LENGTH),
+        kind: "chat",
+        at: Date.now(),
+      });
+      return;
+    }
+
+    if (normalizeGuess(text) !== normalizeGuess(game.word)) {
+      this.broadcastChat({
+        id: crypto.randomUUID(),
+        playerId,
+        displayName: member.display_name,
+        text: text.slice(0, CHAT_MAX_LENGTH),
+        kind: "guess",
+        at: Date.now(),
+      });
+      return;
+    }
+
+    // Acierto: el servidor calcula el orden y los puntos. Una sola vez
+    // por jugador y turno, porque `correct` se actualiza de forma atómica.
+    const order = correct.length;
+    const points = scoreForGuessOrder(order);
+
+    this.ctx.storage.transactionSync(() => {
+      const current = this.readGame();
+      if (current === null || current.phase !== "DRAWING") return;
+      const currentCorrect = parseStringArray(current.correct_json);
+      if (currentCorrect.includes(playerId)) return;
+
+      currentCorrect.push(playerId);
+      this.ctx.storage.sql.exec(
+        "UPDATE game SET correct_json = ? WHERE id = 1",
+        JSON.stringify(currentCorrect),
+      );
+      this.ctx.storage.sql.exec(
+        `UPDATE game_players
+         SET points = points + ?, correct_guesses = correct_guesses + 1
+         WHERE player_id = ?`,
+        points,
+        playerId,
+      );
+    });
+
+    this.broadcastChat({
+      id: crypto.randomUUID(),
+      playerId,
+      displayName: member.display_name,
+      text: `${member.display_name} ha acertado la palabra.`,
+      kind: "correct",
+      at: Date.now(),
+    });
+
+    const updated = this.readGame();
+    if (updated === null) return;
+
+    const updatedCorrect = parseStringArray(updated.correct_json);
+    const guesserCount = Math.max(0, gamePlayers.length - 1);
+    if (updatedCorrect.length >= guesserCount && guesserCount > 0) {
+      this.finishTurn(Date.now());
+      return;
+    }
+
+    this.broadcastSnapshots();
+  }
+
+  private beginDrawing(option: WordOption, now: number): void {
+    const game = this.readGame();
+    if (game === null) return;
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `UPDATE game
+         SET phase = 'DRAWING', word = ?, category = ?, phase_ends_at = ?,
+             revealed_json = '[]', correct_json = '[]', round_result_json = NULL
+         WHERE id = 1`,
+        option.word,
+        option.category,
+        now + game.turn_seconds * 1000,
+      );
+      this.ctx.storage.sql.exec("UPDATE lobby SET status = 'DRAWING' WHERE id = 1");
+    });
+
+    this.resetCanvasAndBroadcast();
+    this.broadcastSnapshots();
+    this.broadcastSystemChat(
+      `Turno de ${this.displayNameOf(game.drawer_id)}. ¡A dibujar!`,
+    );
+  }
+
+  private finishTurn(now: number): void {
+    const game = this.readGame();
+    if (game === null) return;
+
+    const members = this.readMembers();
+    const correct = parseStringArray(game.correct_json);
+    const guesserCount = Math.max(0, this.readGamePlayers().length - 1);
+    const drawerPoints = scoreForDrawer(correct.length, guesserCount);
+
+    const result = this.ctx.storage.transactionSync((): RoundResultView => {
+      if (drawerPoints > 0) {
+        this.ctx.storage.sql.exec(
+          "UPDATE game_players SET points = points + ? WHERE player_id = ?",
+          drawerPoints,
+          game.drawer_id,
+        );
+      }
+
+      const scores = this.toGameScores(this.readGamePlayers(), members);
+      const roundResult: RoundResultView = {
+        word: game.word,
+        correctPlayerIds: correct,
+        drawerPoints,
+        scores,
+      };
+
+      this.ctx.storage.sql.exec(
+        `UPDATE game
+         SET phase = 'ROUND_RESULTS', phase_ends_at = ?, round_result_json = ?
+         WHERE id = 1`,
+        now + ROUND_RESULTS_MS,
+        JSON.stringify(roundResult),
+      );
+      this.ctx.storage.sql.exec("UPDATE lobby SET status = 'ROUND_RESULTS' WHERE id = 1");
+      return roundResult;
+    });
+
+    this.broadcastChat({
+      id: crypto.randomUUID(),
+      playerId: null,
+      displayName: null,
+      text: `La palabra era «${result.word}».`,
+      kind: "system",
+      at: now,
+    });
+    this.broadcastSnapshots();
+  }
+
+  private beginNextTurn(now: number): void {
+    const game = this.readGame();
+    if (game === null) return;
+
+    const players = this.readGamePlayers();
+    const nextTurn = game.turn + 1;
+    if (players.length === 0 || nextTurn >= game.total_turns) {
+      this.finishMatch(now);
+      return;
+    }
+
+    const drawer = players[turnDrawerIndex(nextTurn, players.length)];
+    const options = pickWordOptions(WORD_BANK, WORD_OPTIONS_COUNT);
+    if (drawer === undefined || options.length < WORD_OPTIONS_COUNT) {
+      this.finishMatch(now);
+      return;
+    }
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `UPDATE game
+         SET phase = 'WORD_SELECTION', round = ?, turn = ?, drawer_id = ?, word = '',
+             category = '', options_json = ?, phase_ends_at = ?, revealed_json = '[]',
+             correct_json = '[]', round_result_json = NULL
+         WHERE id = 1`,
+        roundForTurn(nextTurn, players.length),
+        nextTurn,
+        drawer.player_id,
+        JSON.stringify(options),
+        now + WORD_SELECTION_MS,
+      );
+      this.ctx.storage.sql.exec("UPDATE lobby SET status = 'WORD_SELECTION' WHERE id = 1");
+    });
+
+    this.resetCanvasAndBroadcast();
+    this.broadcastSnapshots();
+    this.broadcastSystemChat(
+      `Turno de ${this.displayNameOf(drawer.player_id)}. Elige una palabra.`,
+    );
+  }
+
+  private finishMatch(now: number): void {
+    const game = this.readGame();
+    if (game === null) return;
+
+    const players = this.readGamePlayers();
+    const best = players.reduce((max, player) => Math.max(max, player.points), 0);
+    const winnerIds =
+      best > 0 ? players.filter((player) => player.points === best).map((player) => player.player_id) : [];
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `UPDATE game
+         SET phase = 'MATCH_RESULTS', phase_ends_at = NULL, winner_ids_json = ?
+         WHERE id = 1`,
+        JSON.stringify(winnerIds),
+      );
+      this.ctx.storage.sql.exec("UPDATE lobby SET status = 'MATCH_RESULTS' WHERE id = 1");
+    });
+
+    this.broadcastSystemChat("La partida ha terminado.");
+    this.broadcastSnapshots();
+    void now;
+  }
+
+  /** Avanza una fase vencida. Devuelve `true` si hubo transición. */
+  private advanceGame(now: number): boolean {
+    const game = this.readGame();
+    if (game === null) return false;
+
+    switch (game.phase) {
+      case "WORD_SELECTION": {
+        const option = parseOptions(game.options_json)[0];
+        if (option === undefined) {
+          this.finishMatch(now);
+        } else {
+          this.beginDrawing(option, now);
+        }
+        return true;
+      }
+      case "DRAWING":
+        this.finishTurn(now);
+        return true;
+      case "ROUND_RESULTS":
+        if (game.turn + 1 >= game.total_turns) {
+          this.finishMatch(now);
+        } else {
+          this.beginNextTurn(now);
+        }
+        return true;
+      case "MATCH_RESULTS":
+        return false;
+    }
+  }
+
+  private maybeRevealHints(now: number): void {
+    const game = this.readGame();
+    if (
+      game === null ||
+      game.phase !== "DRAWING" ||
+      game.phase_ends_at === null ||
+      game.word.length === 0
+    ) {
+      return;
+    }
+
+    const duration = game.turn_seconds * 1000;
+    const startedAt = game.phase_ends_at - duration;
+    const elapsed = (now - startedAt) / duration;
+    const revealed = parseNumberArray(game.revealed_json);
+    const next = hintsForElapsed(game.word, revealed, elapsed);
+
+    if (next.length === revealed.length) return;
+
+    this.ctx.storage.sql.exec(
+      "UPDATE game SET revealed_json = ? WHERE id = 1",
+      JSON.stringify(next),
+    );
+    this.broadcastSnapshots();
+  }
+
+  // --- Dibujo -------------------------------------------------------------
 
   private handleDrawStroke(ws: WebSocket, playerId: string, input: DrawStrokeInput): void {
     if (this.authorizeDrawer(ws, playerId) === null) return;
@@ -520,17 +1186,14 @@ export class GameRoom extends DurableObject<Env> {
   private handleDrawClear(ws: WebSocket, playerId: string, requestId?: string): void {
     if (this.authorizeDrawer(ws, playerId, requestId) === null) return;
 
-    const sequence = this.ctx.storage.transactionSync(() => {
-      const next = this.nextCanvasSequence();
-      this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
-      this.touchLobby();
-      return next;
-    });
-
+    const sequence = this.resetCanvas();
     this.broadcast({ type: "CANVAS_CLEARED", version: ROOM_PROTOCOL_VERSION, sequence });
   }
 
-  /** Durante la Fase 2 el anfitrión es el dibujante de práctica. */
+  /**
+   * Durante `WAITING` dibuja el anfitrión (práctica); durante `DRAWING`
+   * solo el dibujante del turno. El resto de fases rechaza trazos.
+   */
   private authorizeDrawer(
     ws: WebSocket,
     playerId: string,
@@ -539,17 +1202,23 @@ export class GameRoom extends DurableObject<Env> {
     const lobby = this.readLobby();
     if (lobby === null) return null;
 
-    if (lobby.status !== "WAITING") {
-      this.sendError(ws, "ROOM_CLOSED", "La sala ya no está abierta.", requestId);
+    if (lobby.status === "WAITING") {
+      if (playerId !== lobby.host_player_id) {
+        this.sendError(ws, "FORBIDDEN", "Solo el dibujante puede dibujar.", requestId);
+        return null;
+      }
+      return lobby;
+    }
+
+    if (lobby.status === "DRAWING") {
+      const game = this.readGame();
+      if (game !== null && game.drawer_id === playerId) return lobby;
+      this.sendError(ws, "FORBIDDEN", "No puedes dibujar en este turno.", requestId);
       return null;
     }
 
-    if (playerId !== lobby.host_player_id) {
-      this.sendError(ws, "FORBIDDEN", "Solo el dibujante puede dibujar.", requestId);
-      return null;
-    }
-
-    return lobby;
+    this.sendError(ws, "BAD_STATE", "No se puede dibujar ahora.", requestId);
+    return null;
   }
 
   private async handleDisconnect(ws: WebSocket): Promise<void> {
@@ -650,6 +1319,8 @@ export class GameRoom extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "UPDATE lobby SET status = 'CLOSED', expires_at = NULL, host_grace_until = NULL WHERE id = 1",
     );
+    this.ctx.storage.sql.exec("DELETE FROM game");
+    this.ctx.storage.sql.exec("DELETE FROM game_players");
     this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
 
     await this.env.DB.prepare("UPDATE rooms SET status = 'closed', closed_at = ? WHERE id = ?")
@@ -687,6 +1358,27 @@ export class GameRoom extends DurableObject<Env> {
       .toArray();
   }
 
+  private readGame(): GameRow | null {
+    const row = this.ctx.storage.sql
+      .exec<GameRow>(
+        `SELECT id, phase, round, total_turns, rounds, turn, turn_seconds, drawer_id, word,
+                category, options_json, phase_ends_at, revealed_json, correct_json,
+                round_result_json, winner_ids_json, started_at
+         FROM game WHERE id = 1`,
+      )
+      .toArray()[0];
+    return row ?? null;
+  }
+
+  private readGamePlayers(): GamePlayerRow[] {
+    return this.ctx.storage.sql
+      .exec<GamePlayerRow>(
+        `SELECT player_id, position, points, correct_guesses
+         FROM game_players ORDER BY position ASC`,
+      )
+      .toArray();
+  }
+
   private readCanvasSequence(): number {
     const row = this.ctx.storage.sql
       .exec<CanvasStateRow>("SELECT sequence FROM canvas_state WHERE id = 1")
@@ -698,6 +1390,19 @@ export class GameRoom extends DurableObject<Env> {
     const next = this.readCanvasSequence() + 1;
     this.ctx.storage.sql.exec("UPDATE canvas_state SET sequence = ? WHERE id = 1", next);
     return next;
+  }
+
+  private resetCanvas(): number {
+    return this.ctx.storage.transactionSync(() => {
+      const next = this.nextCanvasSequence();
+      this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
+      return next;
+    });
+  }
+
+  private resetCanvasAndBroadcast(): void {
+    const sequence = this.resetCanvas();
+    this.broadcast({ type: "CANVAS_CLEARED", version: ROOM_PROTOCOL_VERSION, sequence });
   }
 
   private readCanvasStrokes(): CanvasStroke[] {
@@ -721,10 +1426,18 @@ export class GameRoom extends DurableObject<Env> {
     const lobby = this.readLobby();
     if (lobby === null) return;
 
+    const game = this.readGame();
+    const drawerId =
+      lobby.status === "WAITING"
+        ? lobby.host_player_id
+        : game !== null && game.phase === "DRAWING"
+          ? game.drawer_id
+          : null;
+
     this.send(ws, {
       type: "CANVAS_SNAPSHOT",
       version: ROOM_PROTOCOL_VERSION,
-      drawerId: lobby.status === "WAITING" ? lobby.host_player_id : null,
+      drawerId,
       sequence: this.readCanvasSequence(),
       strokes: this.fitSnapshotStrokes(this.readCanvasStrokes()),
     });
@@ -755,10 +1468,11 @@ export class GameRoom extends DurableObject<Env> {
   private joinMember(playerId: string, displayName: string, avatarId: string): "ok" | "full" | "closed" {
     return this.ctx.storage.transactionSync(() => {
       const lobby = this.readLobby();
-      if (lobby === null || lobby.status !== "WAITING") return "closed" as const;
+      if (lobby === null || lobby.status === "CLOSED") return "closed" as const;
 
       const members = this.readMembers();
       const existing = members.find((member) => member.player_id === playerId);
+      if (existing === undefined && lobby.status !== "WAITING") return "closed" as const;
       if (existing === undefined && members.length >= lobby.capacity) return "full" as const;
 
       const now = Date.now();
@@ -792,7 +1506,7 @@ export class GameRoom extends DurableObject<Env> {
 
   private async scheduleNextAlarm(): Promise<void> {
     const lobby = this.readLobby();
-    if (lobby === null || lobby.status !== "WAITING") {
+    if (lobby === null || lobby.status === "CLOSED") {
       await this.ctx.storage.deleteAlarm();
       return;
     }
@@ -804,6 +1518,29 @@ export class GameRoom extends DurableObject<Env> {
     }
     if (lobby.expires_at !== null && lobby.expires_at > now) {
       deadlines.push(lobby.expires_at);
+    }
+
+    const game = this.readGame();
+    if (game !== null && game.phase_ends_at !== null && game.phase_ends_at > now) {
+      deadlines.push(game.phase_ends_at);
+    }
+
+    if (
+      game !== null &&
+      game.phase === "DRAWING" &&
+      game.phase_ends_at !== null &&
+      game.word.length > 0
+    ) {
+      const revealed = parseNumberArray(game.revealed_json);
+      const letterCount = countWordLetters(game.word);
+      for (const deadline of hintDeadlines(
+        game.phase_ends_at,
+        game.turn_seconds,
+        revealed.length,
+        letterCount,
+      )) {
+        if (deadline > now) deadlines.push(deadline);
+      }
     }
 
     if (deadlines.length === 0) {
@@ -828,12 +1565,90 @@ export class GameRoom extends DurableObject<Env> {
     return members.map((member) => this.toView(member, lobby));
   }
 
+  private toGameScores(
+    gamePlayers: GamePlayerRow[],
+    members: MemberRow[],
+  ): GameScoreView[] {
+    const byId = new Map(members.map((member) => [member.player_id, member]));
+    return gamePlayers.map((player) => {
+      const member = byId.get(player.player_id);
+      return {
+        playerId: player.player_id,
+        displayName: member?.display_name ?? "Jugador",
+        avatarId: member?.avatar_id ?? DEFAULT_AVATAR_ID,
+        points: player.points,
+        correctGuesses: player.correct_guesses,
+        connected: member?.connected === 1,
+      };
+    });
+  }
+
+  private displayNameOf(playerId: string): string {
+    return this.readMembers().find((member) => member.player_id === playerId)?.display_name ?? "Jugador";
+  }
+
+  private gameViewFor(
+    game: GameRow,
+    gamePlayers: GamePlayerRow[],
+    members: MemberRow[],
+    playerId: string,
+  ): GameView {
+    const isDrawer = game.drawer_id === playerId;
+    const revealed = parseNumberArray(game.revealed_json);
+    const correctPlayerIds = parseStringArray(game.correct_json);
+    const word = game.word;
+    const revealWord =
+      isDrawer || game.phase === "ROUND_RESULTS" || game.phase === "MATCH_RESULTS";
+    const options: WordOptionView[] = parseOptions(game.options_json).map((option) => ({
+      id: option.id,
+      label: option.label,
+    }));
+
+    return {
+      phase: game.phase,
+      round: game.round,
+      totalRounds: game.rounds,
+      turn: game.turn,
+      totalTurns: game.total_turns,
+      turnSeconds: game.turn_seconds,
+      drawerId: game.drawer_id,
+      phaseEndsAt: game.phase_ends_at,
+      wordLength: word.length === 0 ? 0 : countWordLetters(word),
+      category: game.phase === "WORD_SELECTION" ? null : game.category || null,
+      wordMask: revealWord ? word : word.length === 0 ? "" : buildWordMask(word, revealed),
+      revealedPositions: revealed,
+      correctPlayerIds,
+      scores: this.toGameScores(gamePlayers, members),
+      youAreDrawer: isDrawer,
+      matchStartedAt: game.started_at,
+      word: revealWord ? word : null,
+      wordOptions: isDrawer && game.phase === "WORD_SELECTION" ? options : null,
+      roundResult:
+        game.phase === "ROUND_RESULTS" || game.phase === "MATCH_RESULTS"
+          ? parseRoundResult(game.round_result_json)
+          : null,
+      winnerIds: game.phase === "MATCH_RESULTS" ? parseStringArray(game.winner_ids_json) : [],
+    };
+  }
+
   private snapshotMessage(
     lobby: LobbyRow,
     members: MemberRow[],
+    game: GameRow | null,
+    gamePlayers: GamePlayerRow[],
     playerId: string,
   ): RoomServerMessage {
-    const drawerId = lobby.status === "WAITING" ? lobby.host_player_id : null;
+    const drawerId =
+      lobby.status === "WAITING"
+        ? lobby.host_player_id
+        : game !== null && game.phase === "DRAWING"
+          ? game.drawer_id
+          : null;
+
+    const canDraw =
+      lobby.status === "WAITING"
+        ? playerId === lobby.host_player_id
+        : game !== null && game.phase === "DRAWING" && game.drawer_id === playerId;
 
     return {
       type: "ROOM_SNAPSHOT",
@@ -844,9 +1659,10 @@ export class GameRoom extends DurableObject<Env> {
       you: {
         playerId,
         isHost: playerId === lobby.host_player_id,
-        canDraw: playerId === drawerId,
+        canDraw,
       },
       drawerId,
+      game: game === null ? null : this.gameViewFor(game, gamePlayers, members, playerId),
       players: this.toViews(members, lobby),
       serverTime: Date.now(),
     };
@@ -856,18 +1672,39 @@ export class GameRoom extends DurableObject<Env> {
     const lobby = this.readLobby();
     if (lobby === null) return;
     const members = this.readMembers();
+    const game = this.readGame();
+    const gamePlayers = game === null ? [] : this.readGamePlayers();
 
     for (const socket of this.ctx.getWebSockets()) {
       const playerId = this.attachmentPlayerId(socket);
       if (playerId === null) continue;
-      this.send(socket, this.snapshotMessage(lobby, members, playerId));
+      this.send(socket, this.snapshotMessage(lobby, members, game, gamePlayers, playerId));
     }
+  }
+
+  private broadcastChat(message: ChatEventView): void {
+    this.broadcast({ type: "CHAT_EVENT", version: ROOM_PROTOCOL_VERSION, message });
+  }
+
+  private broadcastSystemChat(text: string): void {
+    this.broadcastChat({
+      id: crypto.randomUUID(),
+      playerId: null,
+      displayName: null,
+      text,
+      kind: "system" as ChatEventKind,
+      at: Date.now(),
+    });
   }
 
   private broadcast(message: RoomServerMessage, except?: WebSocket): void {
     const payload = JSON.stringify(message);
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === except) continue;
+      // Los sockets rechazados no tienen attachment; enviarles datos
+      // retrasa el cierre del handshake y deja al cliente en CLOSING.
+      if (this.attachmentPlayerId(socket) === null) continue;
+      if (!this.isOpen(socket)) continue;
       try {
         socket.send(payload);
       } catch {
@@ -877,11 +1714,16 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   private send(ws: WebSocket, message: RoomServerMessage): void {
+    if (!this.isOpen(ws)) return;
     try {
       ws.send(JSON.stringify(message));
     } catch {
       // La conexión pudo cerrarse entre la validación y el envío.
     }
+  }
+
+  private isOpen(ws: WebSocket): boolean {
+    return ws.readyState === 1;
   }
 
   private sendError(
@@ -901,15 +1743,49 @@ export class GameRoom extends DurableObject<Env> {
 
   /**
    * Rechaza el upgrade entregando el código de cierre al cliente. El
-   * socket se acepta para que el runtime pueda transmitir el cierre; la
-   * respuesta `webSocketClose` completa el handshake.
+   * socket se acepta para que el runtime pueda transmitir el cierre.
+   * Antes del cierre se envía un `ERROR` estable: en algunos runtimes
+   * locales el FIN del cierre puede retrasarse, y este mensaje garantiza
+   * que el cliente conozca el motivo del rechazo.
    */
   private rejectUpgrade(closeCode: number, message: string): Response {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
+
+    const errorCode = this.errorCodeForClose(closeCode);
+    if (errorCode !== null) {
+      try {
+        server.send(
+          JSON.stringify({
+            type: "ERROR",
+            version: ROOM_PROTOCOL_VERSION,
+            code: errorCode,
+            message,
+          } satisfies RoomServerMessage),
+        );
+      } catch {
+        // El socket puede no estar listo para enviar; el cierre basta.
+      }
+    }
+
     this.closeQuietly(server, closeCode, message);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private errorCodeForClose(closeCode: number): RoomErrorCode | null {
+    switch (closeCode) {
+      case ROOM_CLOSE_CODES.notFound:
+        return "ROOM_NOT_FOUND";
+      case ROOM_CLOSE_CODES.full:
+        return "ROOM_FULL";
+      case ROOM_CLOSE_CODES.closed:
+        return "ROOM_CLOSED";
+      case ROOM_CLOSE_CODES.inProgress:
+        return "ROOM_IN_PROGRESS";
+      default:
+        return null;
+    }
   }
 
   private closeQuietly(ws: WebSocket, code: number, reason: string): void {

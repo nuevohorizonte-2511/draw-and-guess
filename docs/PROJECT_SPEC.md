@@ -2,7 +2,8 @@
 
 **Versión:** 1.0\
 **Fecha:** 4 de diciembre de 2026\
-**Estado:** Documento base para desarrollo\
+**Estado:** Documento base para desarrollo; las secciones 6.6--6.10 reflejan la
+partida individual implementada en la Fase 3\
 **Nombre:** Draw & Guess (provisional)
 
 ## 1. Propósito
@@ -172,6 +173,11 @@ valores enviados por el navegador.
 La palabra y sus variantes aceptadas nunca se enviarán a los clientes
 que adivinan.
 
+**Fase 3 implementada:** tres opciones, selección de 15 s y elección
+automática de la primera opción si el dibujante no responde. Solo el
+dibujante recibe `wordOptions` y la palabra completa; los adivinadores
+reciben longitud, categoría y máscara.
+
 ### 6.7 Dibujo
 
 Herramientas iniciales: - Lápiz. - Borrador. - Selector de color. -
@@ -187,12 +193,12 @@ El servidor aceptará eventos de dibujo únicamente del dibujante activo.
 Los lotes tendrán límites de tamaño, cantidad de puntos y frecuencia.
 
 **Fase 2 implementada como lienzo de práctica.** Mientras la sala está en
-`WAITING`, el anfitrión dibuja y el resto observa. Lienzo lógico
-1000 × 600, pincel, ocho colores, grosor 1–32, borrador y limpiar.
-Todavía no hay deshacer, formas ni relleno. Los trazos se agrupan por
-lotes, se validan en servidor y se guardan de forma efímera en SQLite del
-Durable Object (máximo 1200) para recuperarlos al reconectar. El rol de
-dibujante por turno se implementará en la Fase 3.
+`WAITING`, el anfitrión dibuja y el resto observa; durante `DRAWING`,
+dibuja el jugador del turno (Fase 3). Lienzo lógico 1000 × 600, pincel,
+ocho colores, grosor 1–32, borrador y limpiar. Todavía no hay deshacer,
+formas ni relleno. Los trazos se agrupan por lotes, se validan en servidor
+y se guardan de forma efímera en SQLite del Durable Object (máximo 1200)
+para recuperarlos al reconectar.
 
 ### 6.8 Chat y respuestas
 
@@ -212,6 +218,12 @@ dibujante por turno se implementará en la Fase 3.
 Se recomienda separar mensajes de chat normales y eventos de respuesta
 para facilitar la moderación y el control de puntuación.
 
+**Fase 3 implementada:** un único `CHAT_MESSAGE` actúa como chat o
+respuesta. Durante `DRAWING`, los adivinadores compiten escribiendo; el
+dibujante y quien ya acertó solo chatean. El servidor normaliza, decide
+el `kind` (`chat`, `guess`, `correct`, `system`) y registra un acierto por
+jugador y turno.
+
 ### 6.9 Pistas
 
 -   Mostrar inicialmente la cantidad de letras.
@@ -219,6 +231,10 @@ para facilitar la moderación y el control de puntuación.
 -   No revelar todas las letras antes de que termine el turno.
 -   La política de espacios, guiones y palabras compuestas debe
     definirse en el módulo de palabras.
+
+**Fase 3 implementada:** se muestran la longitud y la categoría; se
+revelan como máximo dos letras (nunca todas) al 45 % y 75 % del turno
+mediante alarmas del Durable Object.
 
 ### 6.10 Puntuación inicial
 
@@ -233,6 +249,12 @@ turno. - Los puntos se calculan exclusivamente en el servidor. - El modo
 equipos suma los puntos individuales válidos al equipo
 correspondiente. - Los puntos del dibujante no deben duplicarse por cada
 acierto. - El servidor registra un resumen inmutable de la ronda.
+
+**Fase 3 implementada:** el servidor calcula los puntos (100/80/60/40 por
+orden de acierto; dibujante 100 si aciertan todos, 50 si acierta alguno,
+0 si nadie acierta), impide puntuar dos veces por turno y guarda el
+resumen efímero de ronda en el Durable Object. La persistencia en D1 y el
+ranking corresponden a la Fase 5.
 
 ### 6.11 Modo equipos
 

@@ -9,10 +9,13 @@ import {
 import {
   ROOM_CLOSE_CODES,
   ROOM_PROTOCOL_VERSION,
+  type ChatEventView,
   type RoomServerMessage,
 } from "../../shared/room-protocol";
+import type { GameSettings } from "../../shared/game";
 import { Avatar } from "../components/Avatar";
 import { DrawingCanvas } from "../features/canvas/DrawingCanvas";
+import { GamePanel } from "../features/game/GamePanel";
 import { ProfileForm } from "../features/profile/ProfileForm";
 import { useSession } from "../features/profile/useSession";
 import { api, ApiError, shareUrl, type RoomInfo } from "../lib/api";
@@ -26,6 +29,8 @@ const CLOSE_MESSAGES: Record<number, string> = {
   [ROOM_CLOSE_CODES.kicked]: "El anfitrión te ha expulsado de la sala.",
   [ROOM_CLOSE_CODES.full]: "La sala está completa.",
   [ROOM_CLOSE_CODES.closed]: "La sala se ha cerrado.",
+  [ROOM_CLOSE_CODES.inProgress]:
+    "La partida ya ha comenzado; solo pueden reconectarse sus participantes.",
   [ROOM_CLOSE_CODES.unauthorized]: "Tu sesión no es válida. Vuelve a entrar.",
 };
 
@@ -42,9 +47,12 @@ export function LobbyPage({ code }: { code: string }) {
   const [attempt, setAttempt] = useState(0);
   const [canvasStrokes, setCanvasStrokes] = useState<CanvasStroke[]>([]);
   const [canvasRevision, setCanvasRevision] = useState(0);
+  const [messages, setMessages] = useState<ChatEventView[]>([]);
+  const [serverOffset, setServerOffset] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
   const canvasSequenceRef = useRef(-1);
   const canvasSyncAtRef = useRef(0);
+  const matchStartedAtRef = useRef<number | null>(null);
   const authenticated = session.status === "authenticated";
 
   useEffect(() => {
@@ -98,7 +106,9 @@ export function LobbyPage({ code }: { code: string }) {
     );
     socketRef.current = socket;
     canvasSequenceRef.current = -1;
+    matchStartedAtRef.current = null;
     setCanvasStrokes([]);
+    setMessages([]);
     setConnection("conectando");
 
     const requestCanvas = () => {
@@ -126,9 +136,16 @@ export function LobbyPage({ code }: { code: string }) {
       }
 
       switch (message.type) {
-        case "ROOM_SNAPSHOT":
+        case "ROOM_SNAPSHOT": {
+          const startedAt = message.game?.matchStartedAt ?? null;
+          if (startedAt !== null && startedAt !== matchStartedAtRef.current) {
+            matchStartedAtRef.current = startedAt;
+            setMessages([]);
+          }
+          setServerOffset(message.serverTime - Date.now());
           setSnapshot(message);
           break;
+        }
         case "CANVAS_SNAPSHOT":
           canvasSequenceRef.current = message.sequence;
           setCanvasStrokes(message.strokes);
@@ -164,6 +181,9 @@ export function LobbyPage({ code }: { code: string }) {
           }
           break;
         }
+        case "CHAT_EVENT":
+          setMessages((current) => [...current, message.message].slice(-100));
+          break;
         case "PLAYER_JOINED":
           setNotice(`${message.player.displayName} se ha unido a la sala.`);
           break;
@@ -181,7 +201,16 @@ export function LobbyPage({ code }: { code: string }) {
           setTerminalError("La sala se ha cerrado por inactividad.");
           break;
         case "ERROR":
-          setNotice(message.message);
+          if (message.code === "ROOM_IN_PROGRESS") {
+            setTerminalError(message.message);
+            try {
+              socket.close();
+            } catch {
+              // La conexión ya puede estar cerrada.
+            }
+          } else {
+            setNotice(message.message);
+          }
           break;
         case "PONG":
           break;
@@ -259,6 +288,40 @@ export function LobbyPage({ code }: { code: string }) {
     );
   }, []);
 
+  const startMatch = useCallback((settings: GameSettings) => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        type: "HOST_START_MATCH",
+        version: ROOM_PROTOCOL_VERSION,
+        settings,
+        requestId: crypto.randomUUID(),
+      }),
+    );
+  }, []);
+
+  const selectWord = useCallback((wordOptionId: string) => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        type: "WORD_SELECT",
+        version: ROOM_PROTOCOL_VERSION,
+        wordOptionId,
+        requestId: crypto.randomUUID(),
+      }),
+    );
+  }, []);
+
+  const sendChat = useCallback((text: string) => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({ type: "CHAT_MESSAGE", version: ROOM_PROTOCOL_VERSION, text }),
+    );
+  }, []);
+
   const leaveRoom = useCallback(() => {
     const socket = socketRef.current;
     if (socket !== null && socket.readyState === WebSocket.OPEN) {
@@ -310,6 +373,8 @@ export function LobbyPage({ code }: { code: string }) {
   const isHost = snapshot?.you.isHost ?? false;
   const capacity = snapshot?.capacity ?? info?.capacity ?? 12;
   const canDraw = snapshot?.you.canDraw ?? false;
+  const game = snapshot?.game ?? null;
+  const youId = snapshot?.you.playerId ?? session.player.id;
   const drawer = players.find((player) => player.id === snapshot?.drawerId) ?? null;
 
   return (
@@ -379,6 +444,60 @@ export function LobbyPage({ code }: { code: string }) {
         </section>
       ) : (
         <>
+          <GamePanel
+            status={snapshot?.status ?? "WAITING"}
+            game={game}
+            players={players}
+            youId={youId}
+            isHost={isHost}
+            connected={connection === "abierto"}
+            messages={messages}
+            serverOffset={serverOffset}
+            onStart={startMatch}
+            onSelectWord={selectWord}
+            onChat={sendChat}
+          />
+
+          <section className="panel" aria-labelledby="canvas-title">
+            <div className="canvas-head">
+              <div>
+                <h2 id="canvas-title">
+                  {game === null
+                    ? "Lienzo de práctica"
+                    : game.phase === "DRAWING"
+                      ? "Lienzo del turno"
+                      : "Lienzo"}
+                </h2>
+                <p className="hint">
+                  {game === null
+                    ? "Mientras esperáis, el anfitrión dibuja y el resto observa. Los trazos se sincronizan en tiempo real y se recuperan al reconectar."
+                    : game.phase === "DRAWING"
+                      ? game.youAreDrawer
+                        ? "Es tu turno: dibuja la palabra para que el resto la adivine."
+                        : `${drawer?.displayName ?? "El dibujante"} está dibujando. Escribe tu respuesta en el chat.`
+                      : "El dibujo permanece visible hasta que empiece el siguiente turno."}
+                </p>
+              </div>
+            </div>
+            <DrawingCanvas
+              canDraw={canDraw}
+              drawerName={drawer?.displayName ?? null}
+              strokes={canvasStrokes}
+              revision={canvasRevision}
+              statusText={
+                game === null
+                  ? undefined
+                  : game.phase === "DRAWING"
+                    ? canDraw
+                      ? "Dibuja la palabra. El resto intenta adivinarla."
+                      : `${drawer?.displayName ?? "El dibujante"} está dibujando.`
+                    : "El lienzo está en pausa."
+              }
+              onStroke={sendStroke}
+              onClear={clearCanvas}
+            />
+          </section>
+
           <section className="panel" aria-labelledby="players-title">
             <h2 id="players-title">Jugadores</h2>
             {players.length === 0 ? (
@@ -398,14 +517,14 @@ export function LobbyPage({ code }: { code: string }) {
                     <div className="player-card__body">
                       <p className="player-card__name">
                         {player.displayName}
-                        {player.id === snapshot?.you.playerId ? " (tú)" : ""}
+                        {player.id === youId ? " (tú)" : ""}
                       </p>
                       <p className="player-card__meta">
                         {player.isHost ? "👑 Anfitrión" : "Jugador"}
                         {player.connected ? "" : " · desconectado"}
                       </p>
                     </div>
-                    {isHost && !player.isHost && (
+                    {game === null && isHost && !player.isHost && (
                       <button
                         type="button"
                         className="button--danger button--small"
@@ -421,31 +540,12 @@ export function LobbyPage({ code }: { code: string }) {
             )}
           </section>
 
-          <section className="panel" aria-labelledby="canvas-title">
-            <div className="canvas-head">
-              <div>
-                <h2 id="canvas-title">Lienzo de práctica</h2>
-                <p className="hint">
-                  Mientras esperáis, el anfitrión dibuja y el resto observa. Los trazos se
-                  sincronizan en tiempo real y se recuperan al reconectar.
-                </p>
-              </div>
-            </div>
-            <DrawingCanvas
-              canDraw={canDraw}
-              drawerName={drawer?.displayName ?? null}
-              strokes={canvasStrokes}
-              revision={canvasRevision}
-              onStroke={sendStroke}
-              onClear={clearCanvas}
-            />
-          </section>
-
-          <section className="panel" aria-labelledby="next-title">
-            <h2 id="next-title">Sala de espera</h2>
+          <section className="panel" aria-labelledby="room-actions-title">
+            <h2 id="room-actions-title">Sala</h2>
             <p>
-              Comparte el código o el enlace. Mientras llega el resto, prueba el lienzo de
-              práctica; la partida por turnos se activará en la Fase 3.
+              {game === null
+                ? "Comparte el código o el enlace. La partida empezará cuando el anfitrión la inicie."
+                : "Puedes salir en cualquier momento. Si recargas la página, recuperarás tu sitio en la partida."}
             </p>
             <div className="actions">
               <button type="button" className="button--secondary" onClick={leaveRoom}>

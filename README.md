@@ -4,16 +4,16 @@ Juego web privado multijugador de dibujo y adivinanza.
 
 ## Estado
 
-**Fase 0 y Fase 1 verificadas en local y en el preview. Fase 2 implementada, desplegada y
-verificada en local y en el preview.** El repositorio contiene React + TypeScript + Vite, el
-Worker, Durable Objects con SQLite, D1, el lobby en tiempo real y un lienzo de práctica
-sincronizado. La lógica de partida por turnos (palabras y puntuación) todavía no está
-implementada.
+**Fases 0, 1 y 2 verificadas en local y en el preview. Fase 3 implementada y verificada en
+local.** El repositorio contiene React + TypeScript + Vite, el Worker, Durable Objects con
+SQLite, D1, el lobby en tiempo real, un lienzo de práctica sincronizado y la partida individual
+por turnos con palabras, pistas, respuestas y puntuación.
 
 - Fase 0: entorno y prueba de arquitectura — verificada, incluida la hibernación real del DO.
 - Fase 1: perfiles y salas privadas — desplegada y verificada en local y en el preview.
 - Fase 2: motor Canvas y WebSocket — desplegada y verificada en local y en el preview.
-- Fase 3: partida individual — siguiente.
+- Fase 3: partida individual — implementada y verificada en local; pendiente de despliegue.
+- Fase 4: equipos — siguiente.
 
 Preview:
 
@@ -45,11 +45,35 @@ El servidor es la autoridad del lobby: deriva la identidad de la cookie firmada 
 - Persistencia efímera del lienzo en SQLite del Durable Object, con un máximo de 1200 trazos.
 - Snapshot del lienzo al conectar y solicitud de resincronización si se detecta un hueco.
 - Recuperación del dibujo al recargar o reconectar.
-- Durante `WAITING`, el anfitrión es el dibujante de práctica y el resto observa. La Fase 3
-  sustituirá este rol por el dibujante del turno.
+- Durante `WAITING`, el anfitrión es el dibujante de práctica y el resto observa; durante
+  `DRAWING`, dibuja el jugador del turno.
 
 El cliente dibuja de forma optimista mientras espera el eco del servidor. El servidor conserva la
 autoridad sobre autoría, límites, secuencia y contenido difundido.
+
+## Qué incluye la Fase 3
+
+- Partida individual por turnos con rondas de 1, 3, 5 o 7 y turnos de 30, 60, 80 o 100 segundos.
+- Estados de partida `WORD_SELECTION`, `DRAWING`, `ROUND_RESULTS` y `MATCH_RESULTS`, además de
+  `WAITING` y `CLOSED` en la sala.
+- Tres opciones de palabra para el dibujante; si no elige en 15 s, el servidor escoge una.
+- La palabra secreta solo viaja al dibujante. Los adivinadores reciben longitud, categoría y una
+  máscara parcial; el banco de palabras vive solo en el servidor.
+- Chat y respuestas por el mismo canal: durante `DRAWING`, los adivinadores compiten escribiendo
+  la palabra; el dibujante y quien ya acertó solo chatean.
+- Pistas automáticas de hasta dos letras al 45 % y 75 % del turno, ejecutadas por alarmas del
+  Durable Object.
+- Puntuación autoritativa del servidor: 100, 80, 60 y 40 puntos por orden de acierto; el dibujante
+  suma 100 si aciertan todos, 50 si acierta alguno y 0 si nadie acierta.
+- Temporizador autoritativo: el servidor cierra el turno por tiempo aunque ningún cliente actúe.
+- Rotación de dibujante y resultados de turno de 6 s; al terminar todas las rondas se muestra el
+  marcador final y el anfitrión puede iniciar una revancha.
+- Reconexión de participantes durante la partida; los ajenos reciben `ROOM_IN_PROGRESS` y el
+  cierre WebSocket 4004.
+- Cada jugador puntúa una sola vez por turno y el dibujante no puede acertar su propia palabra.
+
+El servidor es la autoridad de turnos, temporizadores, palabra secreta, aciertos y puntuaciones.
+El cliente nunca envía `isCorrect`, puntuaciones ni un `playerId` fiable.
 
 ## Requisitos
 
@@ -116,6 +140,22 @@ npm.cmd run build
 npx.cmd wrangler dev --port 8787 --var SESSION_SIGNING_SECRET:dev-only-session-secret-cambiar-en-produccion
 ```
 
+## Probar la Fase 3 en local
+
+1. Sigue los pasos de la Fase 2 para crear una sala con al menos dos jugadores conectados.
+2. El anfitrión pulsa **Iniciar partida** y elige rondas y duración de turno.
+3. Solo el dibujante del turno ve las tres opciones de palabra; elige una o deja que el servidor
+   la seleccione al agotarse los 15 s.
+4. Durante `DRAWING`, el dibujante dibuja y el resto escribe respuestas en el chat. Las pistas van
+   apareciendo solas con el paso del tiempo.
+5. Comprueba que el primer acierto puntúa, que repetir la palabra no vuelve a puntuar y que el
+   dibujante no puede acertar su propia palabra.
+6. Espera al cierre del turno: aunque nadie actúe, el servidor pasa a `ROUND_RESULTS` y rota al
+   siguiente dibujante.
+7. Al terminar todas las rondas verás el marcador final y el botón de revancha del anfitrión.
+8. Abre una sesión ajena con el código en plena partida: `/api/rooms/:code` devuelve
+   `canJoin: false` y el WebSocket rechaza la entrada con `ROOM_IN_PROGRESS` y el cierre 4004.
+
 ## Resultados verificados
 
 Fase 0:
@@ -164,31 +204,58 @@ Fase 2 (preview, 2026-12-05):
 - El bundle desplegado incluye el componente del lienzo y los mensajes `CANVAS_*`.
 - No se aplicó ninguna migración D1: el lienzo usa SQLite del Durable Object.
 
+Fase 3 (local, 2026-12-06):
+
+- `npm.cmd test`: 73 pruebas unitarias, incluidas reglas de partida, puntuación, pistas, turnos y
+  protocolo.
+- Integración con `wrangler dev`: 22 comprobaciones específicas de la partida, más 12 del lienzo y
+  13 del lobby.
+- El servidor exige al menos dos jugadores conectados y solo el anfitrión inicia o reinicia.
+- Solo el dibujante recibe las opciones de palabra y la palabra secreta nunca llega a los
+  adivinadores; el snapshot del adivinador solo incluye longitud, categoría y máscara.
+- El servidor rechaza la selección de palabra de no-dibujantes, trazos de no-dibujantes y
+  transiciones de estado inválidas.
+- El dibujante no puede acertar su propia palabra; cada adivinador puntúa una sola vez por turno.
+- El turno se cierra por tiempo aunque ningún cliente actúe y el servidor selecciona la palabra si
+  el dibujante no elige.
+- La reconexión de participantes funciona durante la partida; expulsar durante la partida se
+  rechaza.
+- Un jugador ajeno no puede entrar: `/api/rooms/:code` devuelve `canJoin: false`, el WebSocket
+  envía `ERROR ROOM_IN_PROGRESS` y el cierre 4004.
+- El bundle del cliente no contiene el banco de palabras (`worker/game/words.ts`).
+- No se requiere migración D1: la partida vive en SQLite del Durable Object.
+
 Limitaciones conocidas:
 
 - La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.
 - Cerrar la pestaña sin pulsar **Salir de la sala** deja al jugador como desconectado y conserva
   su sitio hasta que la sala se cierra por inactividad; es el precio de permitir reconexión.
-- El lienzo de práctica no tiene deshacer, formas ni relleno; guarda como máximo 1200 trazos en el
-  Durable Object y se borra al limpiar o cerrar la sala.
-- La partida por turnos, las palabras y la puntuación pertenecen a fases posteriores.
+- El lienzo no tiene deshacer, formas ni relleno; guarda como máximo 1200 trazos en el Durable
+  Object y se borra al limpiar, al cerrar la sala o al empezar un turno.
+- Los resultados de partida son efímeros en el Durable Object; la persistencia en D1 y las
+  estadísticas pertenecen a la Fase 5.
+- Las salas son solo individuales; los equipos pertenecen a la Fase 4.
+- En `wrangler dev` el FIN de un cierre iniciado por el servidor puede demorarse; por eso el
+  rechazo envía además un `ERROR` estable antes del cierre.
 
 ## Estructura
 
 ```text
 docs/                  Especificación, arquitectura, protocolo y plan
 migrations/            Migraciones D1 versionadas
-shared/                Tipos y validadores compartidos (canvas, DTOs públicos)
+shared/                Tipos y validadores compartidos (canvas, partida, DTOs públicos)
 src/                   Aplicación React
   components/          Componentes reutilizables (avatar)
   features/canvas/     Lienzo de dibujo y herramientas
+  features/game/       Panel de partida, marcador y chat
   features/profile/    Sesión y formulario de perfil
   lib/                 Cliente HTTP y router
   pages/               Inicio y lobby
 worker/                Worker y Durable Object
   api/                 Sesión, salas y rate limiting
   auth/                Cookie firmada y jugador actual
-  durable-objects/     GameRoom (autoridad del lobby y del lienzo)
+  durable-objects/     GameRoom (autoridad del lobby, lienzo y partida)
+  game/                Banco de palabras y lógica de partida (solo servidor)
 tests/unit/            Pruebas unitarias
 ```
 
@@ -210,8 +277,8 @@ El Worker desplegado se llama `draw-and-guess-2511` y usa
 estaba ocupado, por eso el nombre del Worker lleva sufijo.
 
 La Fase 1 está publicada con la migración `0002` aplicada en la D1 remota y el secreto
-`SESSION_SIGNING_SECRET` configurado. El secreto obsoleto `POC_ACCESS_KEY` fue eliminado. La
-Fase 2 no requiere migración D1: el lienzo vive en SQLite del Durable Object.
+`SESSION_SIGNING_SECRET` configurado. El secreto obsoleto `POC_ACCESS_KEY` fue eliminado. Las
+Fases 2 y 3 no requieren migración D1: el lienzo y la partida viven en SQLite del Durable Object.
 
 Para volver a desplegar cambios:
 

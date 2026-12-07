@@ -90,6 +90,16 @@ historial se limita a 1200 trazos, se vacía al limpiar y al cerrar la
 sala, y nunca se escribe en D1. Los snapshots enviados por WebSocket se
 recortan a 512 KiB por el final si el historial acumulado es mayor.
 
+**Fase 3 implementada:** el DO añade las tablas `game` (fase, ronda,
+turno, temporizador, dibujante, palabra secreta, opciones, pistas y
+resultados) y `game_players` (participantes, posición, puntos y
+aciertos). La palabra y las opciones nunca salen del servidor hacia
+adivinadores. Las alarmas del DO seleccionan palabra, revelan pistas,
+cierran el turno y rotan al dibujante sin depender de mensajes del
+cliente. La lógica pura vive en `shared/game.ts` y
+`worker/game/logic.ts`; el banco de palabras, solo en
+`worker/game/words.ts`, fuera del bundle del cliente.
+
 Las conexiones WebSocket deben usar la Hibernation API
 (`ctx.acceptWebSocket`, `webSocketMessage`, `webSocketClose`,
 `webSocketError`). No usar `server.accept()`: mantiene el objeto activo y
@@ -226,9 +236,13 @@ limitar intentos de adivinanza.
 
 ## 7. Estados del juego
 
-Estados permitidos: - `WAITING` - `STARTING` - `WORD_SELECTION` -
-`DRAWING` - `ROUND_RESULTS` - `NEXT_TURN` - `MATCH_RESULTS` -
-`FINISHED` - `CANCELLED`
+Estados implementados en la Fase 3: - `WAITING` - `WORD_SELECTION` -
+`DRAWING` - `ROUND_RESULTS` - `MATCH_RESULTS` - `CLOSED`
+
+Estados conceptuales reservados para fases posteriores: `STARTING`,
+`NEXT_TURN`, `FINISHED` y `CANCELLED`. La Fase 3 no los usa: `WAITING`
+cubre la espera y la revancha, `ROUND_RESULTS` encadena turnos y
+`MATCH_RESULTS` presenta el marcador final.
 
 Todas las transiciones pasan por una función central del motor de juego.
 Cada transición valida estado actual, permisos y condiciones.
@@ -414,14 +428,16 @@ secuencia. 4. Persistencia idempotente en D1. 5. Carga de CPU con
 mensajes de dibujo agrupados. 6. Comportamiento de reconexión del
 dibujante. 7. Cuotas gratuitas reales de la cuenta Cloudflare utilizada.
 
-**Estado (2026-12-05):** los puntos 1, 2 y 3 están validados en local y en
-el preview desplegado. En local: 12 clientes simultáneos, difusión
-correcta, alarma y recuperación del lienzo por snapshot tras reconectar,
-incluido el caso posterior a una limpieza. En el preview: dos WebSockets
-permanecieron abiertos 89 s mientras el Durable Object se evictaba y
-reanudaba tres veces (`instanceId` distinto), con `clientCount` estable
-en 2, ecos y alarmas funcionando tras cada evicción. El resto sigue
-pendiente.
+**Estado (2026-12-06):** los puntos 1, 2, 3 y 6 están validados en local y
+los puntos 1–3 también en el preview desplegado. En local: 12 clientes
+simultáneos, difusión correcta, alarma y recuperación del lienzo por
+snapshot tras reconectar, incluido el caso posterior a una limpieza, y
+reconexión de participantes durante la partida con turnos y temporizador
+autoritativos. En el preview: dos WebSockets permanecieron abiertos 89 s
+mientras el Durable Object se evictaba y reanudaba tres veces
+(`instanceId` distinto), con `clientCount` estable en 2, ecos y alarmas
+funcionando tras cada evicción. La persistencia idempotente en D1, la
+carga de CPU con dibujo intensivo y las cuotas reales siguen pendientes.
 
 ## 17. Entorno de desarrollo local
 
@@ -440,6 +456,11 @@ pendiente.
 -   La Fase 2 no añade rutas HTTP: el lienzo usa los mensajes
     `DRAW_STROKE`, `DRAW_CLEAR`, `CANVAS_REQUEST`, `DRAW_EVENT`,
     `CANVAS_CLEARED` y `CANVAS_SNAPSHOT` sobre el mismo WebSocket.
+-   La Fase 3 tampoco añade rutas HTTP: la partida usa
+    `HOST_START_MATCH`, `WORD_SELECT`, `CHAT_MESSAGE`, `ROOM_SNAPSHOT`
+    con `game` y `CHAT_EVENT` sobre el mismo WebSocket. Los ajenos a una
+    partida en curso se rechazan en el upgrade con `ROOM_IN_PROGRESS` y
+    el cierre 4004.
 -   `SESSION_SIGNING_SECRET` se define en `.dev.vars` para local y con
     `wrangler secret put` en Cloudflare. Nunca se versiona.
 -   El `database_id` de D1 corresponde a la base remota

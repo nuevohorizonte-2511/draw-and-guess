@@ -112,8 +112,11 @@ export async function handleRoomLookup(
     isMember: boolean;
   };
 
+  // Durante la partida solo se permite reconectar a quien ya está dentro.
   const canJoin =
-    info.status === "WAITING" && (info.isMember || info.playerCount < info.capacity);
+    info.status === "WAITING"
+      ? info.isMember || info.playerCount < info.capacity
+      : info.isMember && info.status !== "CLOSED";
 
   return jsonResponse({
     room: {

@@ -1,9 +1,10 @@
 # Draw & Guess --- Modelo de datos y protocolo en tiempo real
 
-**Versión:** 1.2\
-**Fecha:** 5 de diciembre de 2026\
-**Estado:** Contrato del lobby (Fase 1) y del lienzo (Fase 2) implementado;
-mensajes de partida sujetos a revisión en fases posteriores
+**Versión:** 1.3\
+**Fecha:** 6 de diciembre de 2026\
+**Estado:** Contrato del lobby (Fase 1), del lienzo (Fase 2) y de la partida
+individual (Fase 3) implementado. Los mensajes de partida conceptuales que no
+se listan como implementados siguen siendo propuestas para fases posteriores.
 
 ## 1. Convenciones
 
@@ -153,14 +154,11 @@ Modelo conceptual:
 ``` ts
 type RoomStatus =
   | "WAITING"
-  | "STARTING"
   | "WORD_SELECTION"
   | "DRAWING"
   | "ROUND_RESULTS"
-  | "NEXT_TURN"
   | "MATCH_RESULTS"
-  | "FINISHED"
-  | "CANCELLED";
+  | "CLOSED";
 
 interface RoomState {
   roomId: string;
@@ -192,9 +190,8 @@ anfitrión.
 **Fase 1 implementada.** El Durable Object guarda en SQLite dos tablas
 internas: `lobby` (una fila con código, anfitrión, estado, capacidad y
 fechas de gracia/expiración) y `members` (jugador, nombre, avatar,
-`joined_at`, `connected` y `last_seen_at`). Los estados reales son
-`WAITING` y `CLOSED`; el resto se añadirá con la partida. La capacidad es
-12 y cada jugador se identifica por el `playerId` derivado de la cookie.
+`joined_at`, `connected` y `last_seen_at`). La capacidad es 12 y cada
+jugador se identifica por el `playerId` derivado de la cookie.
 
 **Fase 2 implementada.** El lienzo se guarda en el mismo SQLite del
 Durable Object, sin migración D1:
@@ -209,17 +206,37 @@ limpiar se vacía la tabla y se incrementa la secuencia; al cerrar la sala
 se vacía el lienzo. No se escribe cada punto en D1 ni se conserva el
 lienzo entre salas.
 
+**Fase 3 implementada.** La partida individual vive también en el SQLite
+del Durable Object, sin migración D1:
+
+- `game`: una fila con `phase`, `round`, `total_turns`, `rounds`, `turn`,
+  `turn_seconds`, `drawer_id`, `word`, `category`, `options_json`,
+  `phase_ends_at`, `revealed_json`, `correct_json`, `round_result_json`,
+  `winner_ids_json` y `started_at`. `word` y `options_json` son secretos
+  del servidor.
+- `game_players`: participantes con `player_id`, `position`, `points` y
+  `correct_guesses`, fijados al iniciar la partida.
+
+El estado de sala coincide con la fase activa (`WORD_SELECTION`,
+`DRAWING`, `ROUND_RESULTS`, `MATCH_RESULTS`). El servidor usa alarmas del
+Durable Object para seleccionar palabra, revelar pistas, cerrar el turno
+y avanzar de ronda aunque ningún cliente actúe. Los resultados de partida
+son efímeros en el DO; su persistencia en D1 se difiere a la Fase 5.
+
 ## 4. Mensajes cliente → servidor
 
 Todos los mensajes deben incluir `type`, `version` y un `requestId`
 cuando se necesite correlación.
 
-### 4.0 Mensajes del lobby y del lienzo implementados (Fases 1 y 2)
+### 4.0 Mensajes implementados (Fases 1, 2 y 3)
 
 ``` json
 { "type": "PING", "version": 1 }
 { "type": "LEAVE_ROOM", "version": 1 }
 { "type": "HOST_KICK_PLAYER", "version": 1, "requestId": "req_130", "targetPlayerId": "uuid" }
+{ "type": "HOST_START_MATCH", "version": 1, "requestId": "req_200", "settings": { "rounds": 3, "turnSeconds": 80 } }
+{ "type": "WORD_SELECT", "version": 1, "requestId": "req_201", "wordOptionId": "opt_2" }
+{ "type": "CHAT_MESSAGE", "version": 1, "text": "jirafa" }
 {
   "type": "DRAW_STROKE",
   "version": 1,
@@ -240,21 +257,34 @@ cuando se necesite correlación.
 
 - `PING`: responde `PONG` con `serverTime`.
 - `LEAVE_ROOM`: elimina al jugador del miembro y cierra sus sockets con
-  código 1000.
-- `HOST_KICK_PLAYER`: solo el anfitrión puede ejecutarlo. El objetivo
-  debe seguir en la sala y no puede ser el propio anfitrión.
-- `DRAW_STROKE`: solo el dibujante puede enviarlo. El `stroke` va
-  anidado y no incluye `sequence`: el servidor asigna la secuencia
-  definitiva y responde con `DRAW_EVENT`. `tool` es `pen` o `eraser`;
-  `color` debe ser `#rrggbb` en minúsculas; `width` es un entero de 1 a
-  32; `strokeId` usa de 1 a 64 caracteres `A-Z`, `a-z`, `0-9`, `_` o `-`.
+  código 1000. Durante la partida conserva al jugador como desconectado
+  para permitir la reconexión y no romper el orden de turnos.
+- `HOST_KICK_PLAYER`: solo el anfitrión puede ejecutarlo, únicamente en
+  `WAITING`. El objetivo debe seguir en la sala y no puede ser el propio
+  anfitrión.
+- `HOST_START_MATCH`: solo el anfitrión. Acepta `rounds` en `1 | 3 | 5 |
+  7` y `turnSeconds` en `30 | 60 | 80 | 100`; sin `settings` usa `3` y
+  `80`. Exige al menos dos jugadores conectados y solo se admite en
+  `WAITING` o `MATCH_RESULTS` (revancha). Los participantes son los
+  miembros conectados en ese momento.
+- `WORD_SELECT`: solo el dibujante durante `WORD_SELECTION`. El
+  `wordOptionId` debe ser una de las tres opciones entregadas.
+- `CHAT_MESSAGE`: texto de 1 a 200 caracteres. Durante `DRAWING`, los
+  adivinadores compiten como respuestas; el dibujante y quien ya acertó
+  solo chatean.
+- `DRAW_STROKE`: solo el dibujante del turno. El `stroke` va anidado y no
+  incluye `sequence`: el servidor asigna la secuencia definitiva y
+  responde con `DRAW_EVENT`. `tool` es `pen` o `eraser`; `color` debe ser
+  `#rrggbb` en minúsculas; `width` es un entero de 1 a 32; `strokeId` usa
+  de 1 a 64 caracteres `A-Z`, `a-z`, `0-9`, `_` o `-`.
 - `DRAW_CLEAR`: solo el dibujante puede ejecutarlo. Vacía el lienzo,
   incrementa la secuencia y difunde `CANVAS_CLEARED`.
 - `CANVAS_REQUEST`: pide un `CANVAS_SNAPSHOT` al servidor. El cliente lo
   usa al detectar un hueco de secuencia.
 
-Durante `WAITING` el dibujante es el anfitrión (lienzo de práctica). La
-Fase 3 sustituirá esta regla por el dibujante del turno.
+Durante `WAITING` el dibujante es el anfitrión (lienzo de práctica);
+durante `DRAWING` es el dibujante del turno. El resto de fases rechaza
+trazos con `BAD_STATE`.
 
 Límites y validación del servidor:
 
@@ -393,12 +423,13 @@ El servidor aplica una lista blanca de propiedades y rangos.
 
 ## 5. Mensajes servidor → cliente
 
-### 5.0 Mensajes del lobby y del lienzo implementados (Fases 1 y 2)
+### 5.0 Mensajes implementados (Fases 1, 2 y 3)
 
 - `ROOM_SNAPSHOT`: `{ code, status, capacity, you: { playerId, isHost,
-  canDraw }, drawerId, players, serverTime }`. Se envía al conectar, al
-  cambiar la presencia y al transferir el anfitrión. `drawerId` y
-  `you.canDraw` identifican al dibujante de práctica.
+  canDraw }, drawerId, game, players, serverTime }`. Se envía al conectar,
+  al cambiar la presencia, al transferir el anfitrión y en cada
+  transición de la partida. `game` es `null` fuera de la partida o un
+  `GameView` filtrado por rol (ver 5.16).
 - `PLAYER_JOINED`: `{ player, players }` para el resto del lobby.
 - `PLAYER_LEFT`: `{ playerId, reason: "left" | "disconnected" | "kicked",
   players }`.
@@ -414,17 +445,24 @@ El servidor aplica una lista blanca de propiedades y rangos.
   `CANVAS_REQUEST`. `strokes` contiene los trazos confirmados en orden.
   Si el historial acumulado supera el presupuesto de 512 KiB, se envían
   los trazos más recientes.
+- `CHAT_EVENT`: `{ message: { id, playerId, displayName, text, kind, at } }`.
+  `kind` es `chat`, `guess`, `correct` o `system`. El servidor decide el
+  `kind`; el cliente nunca envía aciertos ni puntuaciones.
 - `PONG`: `{ serverTime }`.
 - `ERROR`: `{ code, message, requestId? }` con códigos estables
   (`BAD_JSON`, `BAD_MESSAGE`, `UNSUPPORTED_VERSION`, `MESSAGE_TOO_LARGE`,
-  `RATE_LIMITED`, `FORBIDDEN`, `PLAYER_NOT_FOUND`, etc.).
+  `RATE_LIMITED`, `FORBIDDEN`, `PLAYER_NOT_FOUND`, `BAD_STATE`,
+  `NOT_ENOUGH_PLAYERS`, `ROOM_IN_PROGRESS`, etc.).
 
 Cada `RoomPlayerView` es `{ id, displayName, avatarId, isHost, connected }`.
-Los mensajes 5.1–5.15 siguientes describen el contrato de partida y
-todavía no están implementados, salvo `DRAW_EVENT` (5.7), que ya usa el
-esquema de `CANVAS_SNAPSHOT`/`DRAW_STROKE`.
+Los mensajes 5.1–5.15 siguientes describen el contrato conceptual de
+partida. La Fase 3 no usa mensajes separados `WORD_OPTIONS`, `WORD_MASK`,
+`GUESS_RESULT`, `SCORE_UPDATE`, `TIMER_SYNC`, `ROUND_RESULT` ni
+`MATCH_RESULT`: todo el estado público de la partida viaja en
+`ROOM_SNAPSHOT.game` (5.16), y los eventos de chat/acierto en
+`CHAT_EVENT`. `DRAW_EVENT` (5.7) mantiene el esquema de la Fase 2.
 
-Códigos de cierre WebSocket del lobby:
+Códigos de cierre WebSocket:
 
 | Código | Motivo |
 | --- | --- |
@@ -433,8 +471,14 @@ Códigos de cierre WebSocket del lobby:
 | 4001 | expulsado por el anfitrión |
 | 4002 | sala completa |
 | 4003 | sala cerrada |
+| 4004 | partida en curso; solo pueden reconectarse los participantes |
 | 4401 | sesión no autorizada |
 | 4500 | error interno |
+
+Cuando el upgrade se rechaza con 4002/4003/4004, el servidor envía
+además un `ERROR` estable (`ROOM_FULL`, `ROOM_CLOSED`, `ROOM_IN_PROGRESS`)
+antes del cierre. Así el cliente conoce el motivo aunque el cierre tarde
+en propagarse.
 
 ### 5.1 `ROOM_SNAPSHOT`
 
@@ -551,6 +595,64 @@ Código estable y mensaje seguro:
   "message": "No puedes dibujar en este turno."
 }
 ```
+
+### 5.16 `ROOM_SNAPSHOT.game` (Fase 3)
+
+El estado de la partida se filtra por rol antes de enviarse. Campos de
+`GameView`:
+
+``` ts
+interface GameView {
+  phase: "WORD_SELECTION" | "DRAWING" | "ROUND_RESULTS" | "MATCH_RESULTS";
+  round: number;            // 1-based
+  totalRounds: number;
+  turn: number;             // 0-based global
+  totalTurns: number;       // rondas × participantes
+  turnSeconds: number;
+  drawerId: string;
+  phaseEndsAt: number | null;
+  wordLength: number;
+  category: string | null;
+  wordMask: string;         // "_ _ _ _" para adivinadores
+  revealedPositions: number[];
+  correctPlayerIds: string[];
+  scores: { playerId, displayName, avatarId, points, correctGuesses, connected }[];
+  youAreDrawer: boolean;
+  matchStartedAt: number;
+  word: string | null;          // solo dibujante o al revelar
+  wordOptions: { id, label }[] | null; // solo dibujante en WORD_SELECTION
+  roundResult: RoundResultView | null;
+  winnerIds: string[];
+}
+```
+
+Reglas de privacidad:
+
+- `word` es `null` para los adivinadores durante `WORD_SELECTION` y
+  `DRAWING`. Se revela al dibujante y a todos en `ROUND_RESULTS` y
+  `MATCH_RESULTS`.
+- `wordOptions` solo se envía al dibujante durante `WORD_SELECTION`.
+- `wordMask` se construye en servidor; nunca se envía la palabra completa
+  en el snapshot de un adivinador.
+- El banco de palabras vive solo en `worker/game/words.ts` y no forma
+  parte del bundle del cliente.
+
+Reglas de juego implementadas:
+
+- Selección de palabra: 3 opciones, 15 s; si el dibujante no elige, el
+  servidor toma la primera opción.
+- Pistas: se revelan como máximo dos letras (nunca todas) al 45 % y 75 %
+  del turno, mediante alarmas del DO.
+- Respuestas: se normalizan (mayúsculas, tildes y espacios) en servidor.
+- Puntuación por acierto según orden: 100, 80, 60 y 40 puntos. El
+  dibujante suma 100 si aciertan todos los adivinadores, 50 si acierta
+  alguno y 0 si nadie acierta.
+- Cada jugador puntúa una sola vez por turno; el dibujante no puede
+  acertar su propia palabra.
+- `ROUND_RESULTS` dura 6 s y muestra la palabra y el resumen; después
+  rota el dibujante o se pasa a `MATCH_RESULTS`.
+- El cierre por tiempo lo ejecuta el servidor aunque ningún cliente
+  actúe.
 
 ## 6. Reglas de privacidad por mensaje
 

@@ -33,6 +33,8 @@ export interface DrawingCanvasProps {
   drawerName: string | null;
   strokes: CanvasStroke[];
   revision: number;
+  /** Sustituye el texto de ayuda por defecto (práctica o partida). */
+  statusText?: string;
   onStroke: (stroke: DrawStrokeInput) => void;
   onClear: () => void;
 }
@@ -107,6 +109,7 @@ export function DrawingCanvas({
   drawerName,
   strokes,
   revision,
+  statusText,
   onStroke,
   onClear,
 }: DrawingCanvasProps) {
@@ -248,11 +251,13 @@ export function DrawingCanvas({
   };
 
   const helpId = "canvas-help";
-  const status = canDraw
-    ? "Es tu turno de práctica: dibuja con el puntero o el dedo."
-    : drawerName === null
-      ? "Esperando al dibujante de práctica…"
-      : `${drawerName} está dibujando. Puedes observar en tiempo real.`;
+  const status =
+    statusText ??
+    (canDraw
+      ? "Es tu turno de práctica: dibuja con el puntero o el dedo."
+      : drawerName === null
+        ? "Esperando al dibujante de práctica…"
+        : `${drawerName} está dibujando. Puedes observar en tiempo real.`);
 
   return (
     <div className="drawing">
@@ -319,9 +324,7 @@ export function DrawingCanvas({
         width={CANVAS_WIDTH}
         height={CANVAS_HEIGHT}
         role="img"
-        aria-label={
-          canDraw ? "Lienzo de dibujo de práctica" : "Lienzo de práctica en modo observador"
-        }
+        aria-label={canDraw ? "Lienzo de dibujo" : "Lienzo de dibujo en modo observador"}
         aria-describedby={helpId}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

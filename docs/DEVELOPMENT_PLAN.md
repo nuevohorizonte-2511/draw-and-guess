@@ -65,7 +65,7 @@ movimiento.
 **Estado (2026-12-05):** implementada y verificada en local. El lienzo
 de práctica usa un espacio lógico de 1000 × 600, pincel, colores, grosor,
 borrador y limpieza. Durante `WAITING` el anfitrión dibuja y el resto
-observa; la Fase 3 sustituirá ese rol por el dibujante del turno. El DO
+observa; durante `DRAWING` dibuja el jugador del turno de la Fase 3. El DO
 persiste lotes con secuencia, limita el historial a 1200 trazos y sirve
 un snapshot al reconectar. Las 55 pruebas unitarias pasan; la integración
 con `wrangler dev` supera 12 comprobaciones de lienzo y mantiene las 13
@@ -91,6 +91,28 @@ Criterios: - La palabra secreta no se entrega a adivinadores. - El
 servidor finaliza el turno aunque el cliente no envíe nada. - Cada
 jugador puntúa una vez por turno. - El dibujante no puede responder. -
 Las transiciones inválidas son rechazadas.
+
+**Estado (2026-12-06):** implementada y verificada en local. Estados
+`WORD_SELECTION`, `DRAWING`, `ROUND_RESULTS` y `MATCH_RESULTS` con
+rondas 1/3/5/7 y turnos 30/60/80/100 s. El servidor entrega tres opciones
+solo al dibujante, secreta la palabra al resto, revela hasta dos pistas
+al 45 % y 75 %, cierra por alarma y puntúa con 100/80/60/40 y bonus del
+dibujante (100/50/0). El chat unificado sirve de respuestas durante
+`DRAWING`; el dibujante y quien ya acertó solo chatean. Participantes y
+reconexión se fijan al iniciar; los ajenos reciben `ROOM_IN_PROGRESS` y
+el cierre 4004. Las 73 pruebas unitarias pasan; la integración con
+`wrangler dev` supera 22 comprobaciones de partida, 12 de lienzo y 13 de
+lobby. El bundle del cliente no incluye el banco de palabras y no se
+requiere migración D1.
+
+Criterios de aceptación cubiertos: el secreto no llega a adivinadores
+(snapshot filtrado por rol); el servidor cierra el turno y selecciona
+palabra sin acción del cliente; cada jugador puntúa una sola vez; el
+dibujante no puede responder su palabra; las transiciones inválidas, la
+selección de no-dibujantes y la expulsión en partida se rechazan; la
+partida bloquea nuevas entradas y permite reconexión de participantes.
+
+Pendiente: verificación en el preview tras el despliegue.
 
 ### Fase 4 --- Equipos y palabras personalizadas
 

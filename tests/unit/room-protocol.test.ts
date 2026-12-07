@@ -213,6 +213,87 @@ describe("parseRoomClientMessage: dibujo", () => {
     }
   });
 
+  it("acepta HOST_START_MATCH con y sin ajustes", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({
+          type: "HOST_START_MATCH",
+          version: 1,
+          settings: { rounds: 5, turnSeconds: 60 },
+          requestId: "start-1",
+        }),
+      ),
+    ).toEqual({
+      ok: true,
+      message: {
+        type: "HOST_START_MATCH",
+        version: 1,
+        settings: { rounds: 5, turnSeconds: 60 },
+        requestId: "start-1",
+      },
+    });
+
+    expect(
+      parseRoomClientMessage(payload({ type: "HOST_START_MATCH", version: 1 })),
+    ).toEqual({
+      ok: true,
+      message: {
+        type: "HOST_START_MATCH",
+        version: 1,
+        settings: { rounds: 3, turnSeconds: 80 },
+      },
+    });
+  });
+
+  it("rechaza ajustes de partida no permitidos", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({
+          type: "HOST_START_MATCH",
+          version: 1,
+          settings: { rounds: 2, turnSeconds: 80 },
+        }),
+      ),
+    ).toMatchObject({ ok: false, code: "BAD_MESSAGE" });
+  });
+
+  it("acepta WORD_SELECT y rechaza identificadores inválidos", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({ type: "WORD_SELECT", version: 1, wordOptionId: "opt_2", requestId: "w-1" }),
+      ),
+    ).toEqual({
+      ok: true,
+      message: {
+        type: "WORD_SELECT",
+        version: 1,
+        wordOptionId: "opt_2",
+        requestId: "w-1",
+      },
+    });
+
+    for (const wordOptionId of ["", "a b", "x".repeat(65), 2]) {
+      expect(
+        parseRoomClientMessage(payload({ type: "WORD_SELECT", version: 1, wordOptionId })),
+      ).toMatchObject({ ok: false, code: "BAD_MESSAGE" });
+    }
+  });
+
+  it("acepta CHAT_MESSAGE recortado y rechaza vacíos o demasiado largos", () => {
+    expect(
+      parseRoomClientMessage(payload({ type: "CHAT_MESSAGE", version: 1, text: "  jirafa  " })),
+    ).toEqual({
+      ok: true,
+      message: { type: "CHAT_MESSAGE", version: 1, text: "jirafa" },
+    });
+
+    for (const text of ["   ", "x".repeat(201), 5]) {
+      expect(
+        parseRoomClientMessage(payload({ type: "CHAT_MESSAGE", version: 1, text })),
+      ).toMatchObject({ ok: false, code: "BAD_MESSAGE" });
+    }
+  });
+
   it("acepta DRAW_CLEAR con requestId y CANVAS_REQUEST", () => {
     expect(
       parseRoomClientMessage(

@@ -16,6 +16,13 @@ import {
   type DrawStrokeInput,
   type DrawTool,
 } from "./canvas";
+import {
+  CHAT_MAX_LENGTH,
+  parseGameSettings,
+  type GamePhase,
+  type GameSettings,
+  type GameView,
+} from "./game";
 
 export const ROOM_PROTOCOL_VERSION = 1;
 export const ROOM_CAPACITY = 12;
@@ -30,11 +37,14 @@ export const ROOM_CLOSE_CODES = {
   kicked: 4001,
   full: 4002,
   closed: 4003,
+  /** La partida ya empezó y el jugador no estaba dentro. */
+  inProgress: 4004,
   unauthorized: 4401,
   internal: 4500,
 } as const;
 
-export type RoomStatus = "WAITING" | "CLOSED";
+/** El estado de la sala coincide con la fase de partida activa. */
+export type RoomStatus = "WAITING" | GamePhase | "CLOSED";
 
 export interface RoomPlayerView {
   id: string;
@@ -56,15 +66,32 @@ export type RoomErrorCode =
   | "ROOM_FULL"
   | "ROOM_CLOSED"
   | "ROOM_NOT_FOUND"
-  | "NOT_FOUND";
+  | "NOT_FOUND"
+  | "BAD_STATE"
+  | "NOT_ENOUGH_PLAYERS"
+  | "ROOM_IN_PROGRESS";
 
 export type RoomClientMessage =
   | { type: "PING"; version: 1 }
   | { type: "LEAVE_ROOM"; version: 1 }
   | { type: "HOST_KICK_PLAYER"; version: 1; requestId?: string; targetPlayerId: string }
+  | { type: "HOST_START_MATCH"; version: 1; requestId?: string; settings: GameSettings }
+  | { type: "WORD_SELECT"; version: 1; requestId?: string; wordOptionId: string }
+  | { type: "CHAT_MESSAGE"; version: 1; text: string }
   | { type: "DRAW_CLEAR"; version: 1; requestId?: string }
   | { type: "DRAW_STROKE"; version: 1; stroke: DrawStrokeInput }
   | { type: "CANVAS_REQUEST"; version: 1 };
+
+export type ChatEventKind = "chat" | "guess" | "correct" | "system";
+
+export interface ChatEventView {
+  id: string;
+  playerId: string | null;
+  displayName: string | null;
+  text: string;
+  kind: ChatEventKind;
+  at: number;
+}
 
 export type RoomServerMessage =
   | {
@@ -75,6 +102,7 @@ export type RoomServerMessage =
       capacity: number;
       you: { playerId: string; isHost: boolean; canDraw: boolean };
       drawerId: string | null;
+      game: GameView | null;
       players: RoomPlayerView[];
       serverTime: number;
     }
@@ -90,6 +118,7 @@ export type RoomServerMessage =
   | { type: "ROOM_CLOSED"; version: 1; reason: "expired" | "closed_by_host" }
   | { type: "PONG"; version: 1; serverTime: number }
   | { type: "DRAW_EVENT"; version: 1; stroke: CanvasStroke }
+  | { type: "CHAT_EVENT"; version: 1; message: ChatEventView }
   | { type: "CANVAS_CLEARED"; version: 1; sequence: number }
   | {
       type: "CANVAS_SNAPSHOT";
@@ -111,6 +140,7 @@ export type RoomParseResult =
   | { ok: false; code: RoomErrorCode; message: string; requestId?: string };
 
 const encoder = new TextEncoder();
+const WORD_OPTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -252,6 +282,72 @@ export function parseRoomClientMessage(raw: string): RoomParseResult {
         targetPlayerId,
         ...(requestId === undefined ? {} : { requestId }),
       },
+    };
+  }
+
+  if (data.type === "HOST_START_MATCH") {
+    const settings = parseGameSettings(data.settings);
+    if (settings === null) {
+      return {
+        ok: false,
+        code: "BAD_MESSAGE",
+        message: "La configuración de la partida no es válida.",
+        requestId,
+      };
+    }
+    return {
+      ok: true,
+      message: {
+        type: "HOST_START_MATCH",
+        version: ROOM_PROTOCOL_VERSION,
+        settings,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+    };
+  }
+
+  if (data.type === "WORD_SELECT") {
+    const wordOptionId = data.wordOptionId;
+    if (typeof wordOptionId !== "string" || !WORD_OPTION_ID.test(wordOptionId)) {
+      return {
+        ok: false,
+        code: "BAD_MESSAGE",
+        message: "La opción de palabra no es válida.",
+        requestId,
+      };
+    }
+    return {
+      ok: true,
+      message: {
+        type: "WORD_SELECT",
+        version: ROOM_PROTOCOL_VERSION,
+        wordOptionId,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+    };
+  }
+
+  if (data.type === "CHAT_MESSAGE") {
+    if (typeof data.text !== "string") {
+      return {
+        ok: false,
+        code: "BAD_MESSAGE",
+        message: "El mensaje de chat no es válido.",
+        requestId,
+      };
+    }
+    const text = data.text.trim();
+    if (text.length === 0 || text.length > CHAT_MAX_LENGTH) {
+      return {
+        ok: false,
+        code: "BAD_MESSAGE",
+        message: `El mensaje debe tener entre 1 y ${CHAT_MAX_LENGTH} caracteres.`,
+        requestId,
+      };
+    }
+    return {
+      ok: true,
+      message: { type: "CHAT_MESSAGE", version: ROOM_PROTOCOL_VERSION, text },
     };
   }
 
