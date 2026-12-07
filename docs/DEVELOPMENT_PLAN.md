@@ -114,6 +114,12 @@ partida bloquea nuevas entradas y permite reconexión de participantes.
 
 Pendiente: verificación en el preview tras el despliegue.
 
+**Verificación en preview (2026-12-06):** desplegada en el Worker
+`70bf244a-b44f-4b46-aa5f-5387025df49f`. La suite de partida supera
+22/22 comprobaciones contra el preview y la regresión del lienzo 12/12.
+El bundle desplegado no contiene el banco de palabras y no se aplicó
+ninguna migración D1.
+
 ### Fase 4 --- Equipos y palabras personalizadas
 
 Entregables: - Modo equipos. - Dos equipos. - Asignación automática y

@@ -4,15 +4,15 @@ Juego web privado multijugador de dibujo y adivinanza.
 
 ## Estado
 
-**Fases 0, 1 y 2 verificadas en local y en el preview. Fase 3 implementada y verificada en
-local.** El repositorio contiene React + TypeScript + Vite, el Worker, Durable Objects con
-SQLite, D1, el lobby en tiempo real, un lienzo de práctica sincronizado y la partida individual
-por turnos con palabras, pistas, respuestas y puntuación.
+**Fases 0, 1, 2 y 3 verificadas en local y en el preview.** El repositorio contiene React +
+TypeScript + Vite, el Worker, Durable Objects con SQLite, D1, el lobby en tiempo real, un lienzo de
+práctica sincronizado y la partida individual por turnos con palabras, pistas, respuestas y
+puntuación.
 
 - Fase 0: entorno y prueba de arquitectura — verificada, incluida la hibernación real del DO.
 - Fase 1: perfiles y salas privadas — desplegada y verificada en local y en el preview.
 - Fase 2: motor Canvas y WebSocket — desplegada y verificada en local y en el preview.
-- Fase 3: partida individual — implementada y verificada en local; pendiente de despliegue.
+- Fase 3: partida individual — desplegada y verificada en local y en el preview.
 - Fase 4: equipos — siguiente.
 
 Preview:
@@ -225,6 +225,16 @@ Fase 3 (local, 2026-12-06):
 - El bundle del cliente no contiene el banco de palabras (`worker/game/words.ts`).
 - No se requiere migración D1: la partida vive en SQLite del Durable Object.
 
+Fase 3 (preview, 2026-12-06):
+
+- Worker desplegado en la versión `70bf244a-b44f-4b46-aa5f-5387025df49f`.
+- La suite de partida supera 22/22 comprobaciones contra el preview, incluidos el filtrado de la
+  palabra, la puntuación única, el cierre por tiempo, la selección automática y el rechazo
+  `ROOM_IN_PROGRESS` con cierre 4004.
+- La regresión del lienzo supera 12/12 comprobaciones contra el preview.
+- El bundle desplegado no contiene el banco de palabras.
+- No se aplicó ninguna migración D1.
+
 Limitaciones conocidas:
 
 - La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.
@@ -279,6 +289,7 @@ estaba ocupado, por eso el nombre del Worker lleva sufijo.
 La Fase 1 está publicada con la migración `0002` aplicada en la D1 remota y el secreto
 `SESSION_SIGNING_SECRET` configurado. El secreto obsoleto `POC_ACCESS_KEY` fue eliminado. Las
 Fases 2 y 3 no requieren migración D1: el lienzo y la partida viven en SQLite del Durable Object.
+La Fase 3 se desplegó el 2026-12-06 en la versión `70bf244a-b44f-4b46-aa5f-5387025df49f`.
 
 Para volver a desplegar cambios:
 
