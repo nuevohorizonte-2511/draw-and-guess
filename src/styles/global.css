@@ -36,9 +36,9 @@ h2 {
 }
 
 .page {
-  width: min(980px, 100% - 2rem);
+  width: min(1280px, 100% - 2rem);
   margin: 0 auto;
-  padding: 2rem 0 3.5rem;
+  padding: 1.5rem 0 3.5rem;
   display: grid;
   gap: 1rem;
 }
@@ -456,7 +456,6 @@ input:focus-visible {
 .canvas-head {
   margin-bottom: 0.75rem;
 }
-
 .drawing {
   display: grid;
   gap: 0.65rem;
@@ -815,12 +814,6 @@ select:focus-visible {
   color: #7a5a00;
 }
 
-.game-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 1rem;
-}
-
 .game-subtitle {
   margin: 0 0 0.5rem;
   font-size: 0.95rem;
@@ -1009,6 +1002,259 @@ select:focus-visible {
   flex: none;
 }
 
+/* --- Consola de partida -------------------------------------------------- */
+
+/* El marco acota el lienzo al alto útil de la ventana y le deja calcular
+   su ancho a partir del espacio disponible (ver `fitToFrame`). */
+.canvas-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  margin-inline: auto;
+  align-self: start;
+  min-height: 0;
+}
+
+.page--playing {
+  padding-top: 1rem;
+  gap: 0.75rem;
+}
+
+.topbar__left,
+.topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.room-badge {
+  font-family: "Cascadia Mono", ui-monospace, "Consolas", monospace;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  font-size: 0.9rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--accent-strong);
+}
+
+.banner {
+  margin: 0;
+  padding: 0.5rem 0.8rem;
+  border-radius: 10px;
+  border: 1px solid #cfd9f7;
+  background: #eef3ff;
+  color: var(--accent-strong);
+  font-size: 0.9rem;
+}
+
+.lobby-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.lobby-aside {
+  display: grid;
+  gap: 1rem;
+}
+
+.canvas-stage {
+  min-width: 0;
+}
+
+.play {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.play-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 10px 24px -20px rgba(21, 33, 74, 0.6);
+}
+
+.play-header__meta {
+  min-width: 0;
+}
+
+.play-header__title {
+  margin: 0.1rem 0 0.25rem;
+  font-size: clamp(1.25rem, 2.4vw, 1.7rem);
+}
+
+.play-header__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.game-timer--urgent {
+  border-color: #f3b7ae;
+  background: #fdecea;
+  color: var(--danger);
+}
+
+.game-timer__bar {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 0.35rem;
+  border-radius: 999px;
+  background: rgba(47, 79, 208, 0.16);
+  overflow: hidden;
+}
+
+.game-timer__bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: currentColor;
+  transition: width 0.25s linear;
+}
+
+.play-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 0.85rem;
+  align-items: stretch;
+}
+
+.play-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 0;
+}
+
+.play-main > * {
+  flex: 0 0 auto;
+}
+
+.play-main .canvas-stage {
+  flex: 0 0 auto;
+  min-height: 0;
+  height: auto;
+}
+
+.play-side {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0.75rem;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  z-index: 0;
+}
+
+/* En escritorio el marcador va arriba y el chat ocupa el resto. */
+.play-side .side-block--chat {
+  order: 2;
+}
+
+.play-side .side-block:not(.side-block--chat) {
+  order: 1;
+}
+
+.play-main .canvas-frame {
+  width: 100%;
+  min-height: 0;
+}
+
+/* El dibujo de partida conserva su proporción 1000:600; el JS limita su
+   ancho para que quepa junto al resto del tablero. */
+.play-main .canvas-frame .drawing-canvas {
+  margin-inline: auto;
+}
+
+.side-block {
+  display: grid;
+  gap: 0.4rem;
+  min-height: 0;
+  padding: 0.7rem 0.8rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.side-block--chat {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.side-block .game-subtitle {
+  margin: 0;
+}
+
+.score-scroll {
+  max-height: 32vh;
+  overflow-y: auto;
+}
+
+.round-feed {
+  margin: 0;
+  padding: 0.5rem 0.7rem;
+  border-radius: 10px;
+  background: #eef3ff;
+  border: 1px solid #cfd9f7;
+  font-size: 0.88rem;
+}
+
+.play-extra {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  padding: 0.5rem 0.8rem;
+}
+
+.play-extra summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.play-extra .player-grid {
+  margin-top: 0.6rem;
+}
+
+.player-card--drawer {
+  border-color: var(--accent);
+  background: #eef3ff;
+}
+
+/* En partida el contenedor del lienzo limita la altura para que todo
+   quepa sin scroll de página en escritorio. */
+.play-main .draw-tools {
+  gap: 0.4rem 0.7rem;
+}
+
+.play-main .draw-tools .width-control input {
+  width: 5rem;
+}
+
+.play-main .chat__log {
+  height: auto;
+  min-height: 9rem;
+}
+
+.play-side .chat {
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+}
+
+.play-side .chat__log {
+  height: auto;
+  min-height: 0;
+}
+
 /* --- Utilidades --------------------------------------------------------- */
 
 .visually-hidden {
@@ -1023,10 +1269,98 @@ select:focus-visible {
   border: 0;
 }
 
+@media (max-width: 1024px) {
+  .play-body {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+
+  .lobby-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 860px) {
+  .play-body {
+    height: auto;
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+  }
+
+  /* El cuerpo en escritorio tiene altura inline; en móvil se anula para
+     que cada bloque ocupe lo suyo y nada se superponga. */
+  .play-body[style] {
+    height: auto !important;
+  }
+
+  .play-header {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    flex-direction: row;
+    align-items: center;
+    border-radius: 0 0 var(--radius) var(--radius);
+  }
+
+  .play-header__hint {
+    display: none;
+  }
+
+  /* En una sola columna el lienzo conserva su proporción y usa todo el
+     ancho; el tablero deja de fijarse al alto de la ventana. */
+  .play-main {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .play-main .canvas-stage {
+    position: static;
+    z-index: auto;
+  }
+
+  .score-scroll {
+    max-height: none;
+  }
+
+  /* En móvil el chat sube justo debajo del lienzo; el marcador queda abajo.
+     Se resetean las filas rígidas del layout de escritorio. */
+  .play-side {
+    display: flex;
+    flex-direction: column;
+    grid-template-rows: none;
+    overflow: visible;
+    overflow-y: visible;
+    position: relative;
+    z-index: 0;
+    height: auto !important;
+    min-height: 0;
+    max-height: none;
+  }
+
+  /* En móvil el chat deja de necesitar reordenación: ya va primero. */
+  .play-side .side-block--chat,
+  .play-side .side-block:not(.side-block--chat) {
+    order: initial;
+  }
+
+  .play-side .chat__log {
+    height: 9rem;
+    min-height: 0;
+  }
+
+  .topbar__actions button,
+  .topbar__actions {
+    width: auto;
+  }
+}
+
 @media (max-width: 560px) {
   .page {
     width: min(980px, 100% - 1.25rem);
     padding-top: 1.25rem;
+  }
+
+  .page--playing {
+    padding-top: 0.6rem;
   }
 
   .hero,
@@ -1038,11 +1372,28 @@ select:focus-visible {
     grid-template-columns: 1fr;
   }
 
-  .game-columns {
-    grid-template-columns: 1fr;
-  }
-
   .width-control input {
     width: 5rem;
+  }
+
+  .play-header {
+    padding: 0.6rem 0.75rem;
+  }
+
+  .play-header__title {
+    font-size: 1.05rem;
+  }
+
+  .game-timer {
+    min-width: 4.5rem;
+    padding: 0.35rem 0.55rem;
+  }
+
+  .game-timer__value {
+    font-size: 1.2rem;
+  }
+
+  .side-block {
+    padding: 0.6rem;
   }
 }

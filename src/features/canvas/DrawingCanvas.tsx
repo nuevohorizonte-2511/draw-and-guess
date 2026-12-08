@@ -35,6 +35,8 @@ export interface DrawingCanvasProps {
   revision: number;
   /** Sustituye el texto de ayuda por defecto (práctica o partida). */
   statusText?: string;
+  /** Oculta la ayuda bajo el lienzo cuando la cabecera ya explica el turno. */
+  hideHelp?: boolean;
   onStroke: (stroke: DrawStrokeInput) => void;
   onClear: () => void;
 }
@@ -110,11 +112,12 @@ export function DrawingCanvas({
   strokes,
   revision,
   statusText,
+  hideHelp = false,
   onStroke,
   onClear,
 }: DrawingCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const pendingRef = useRef<DrawStrokeInput[]>([]);
+  const frameRef = useRef<HTMLDivElement | null>(null);  const pendingRef = useRef<DrawStrokeInput[]>([]);
   const activeRef = useRef<DrawStrokeInput | null>(null);
   const drawingRef = useRef(false);
   const pointerIdRef = useRef<number | null>(null);
@@ -130,10 +133,92 @@ export function DrawingCanvas({
     onStrokeRef.current = onStroke;
   }, [onStroke]);
 
-  // Redibuja el estado confirmado y los lotes locales aún no confirmados.
+  // Ajusta el lienzo al espacio libre de la ventana en el tablero de
+  // partida: calcula el alto del cuerpo y, con él, el ancho del lienzo.
+  // Fuera de la partida (lienzo de práctica) el lienzo usa todo el ancho.
   useEffect(() => {
-    const ctx = canvasRef.current?.getContext("2d");
-    if (ctx === null || ctx === undefined) return;
+    const frame = frameRef.current;
+    const canvas = canvasRef.current;
+    if (frame === null || canvas === null) return;
+
+    if (typeof ResizeObserver === "undefined") return;
+
+    let frameId = 0;
+    const fitToFrame = () => {
+      cancelAnimationFrame(frameId);
+      frameId = requestAnimationFrame(() => {
+        const main = frame.closest<HTMLElement>(".play-main");
+        const playBody = frame.closest<HTMLElement>(".play-body");
+        const play = frame.closest<HTMLElement>(".play");
+        const ratio = CANVAS_WIDTH / CANVAS_HEIGHT;
+
+        // En móvil manda el CSS: sin alturas inline ni lienzo limitado por
+        // el alto de la ventana.
+        if (window.matchMedia("(max-width: 860px)").matches) {
+          if (playBody !== null) playBody.style.removeProperty("height");
+          canvas.style.removeProperty("width");
+          canvas.style.removeProperty("height");
+          return;
+        }
+
+        if (
+          main !== null &&
+          playBody !== null &&
+          play !== null &&
+          !window.matchMedia("(max-width: 860px)").matches
+        ) {
+          // Alto disponible para el tablero: ventana menos cabeceras,
+          // avisos y márgenes de la página.
+          let chrome = 120;
+          for (const block of Array.from(play.children)) {
+            if (block === playBody) continue;
+            chrome += block.getBoundingClientRect().height;
+          }
+          const target = Math.max(300, Math.round(window.innerHeight - chrome - 90));
+          playBody.style.height = `${target}px`;
+
+          // Lo que ocupa la columna por encima del lienzo.
+          let above = 0;
+          let gapCount = 0;
+          const gap = Number.parseFloat(getComputedStyle(main).rowGap) || 0;
+          for (const child of Array.from(main.children)) {
+            if (child.contains(frame)) break;
+            above += child.getBoundingClientRect().height;
+            gapCount += 1;
+          }
+          const maxHeight = Math.max(160, Math.round(target - above - (gapCount + 1) * gap - 8));
+          const maxWidth = Math.max(160, Math.round(frame.getBoundingClientRect().width));
+          canvas.style.width = `${Math.min(maxWidth, Math.round(maxHeight * ratio))}px`;
+          return;
+        }
+
+        // Lienzo de práctica: todo el ancho disponible.
+        const availableWidth = Math.max(0, frame.getBoundingClientRect().width);
+        canvas.style.width = `${Math.max(120, Math.round(availableWidth))}px`;
+      });
+    };
+
+    fitToFrame();
+    const observer = new ResizeObserver(fitToFrame);
+    observer.observe(frame);
+    if (frame.parentElement !== null) observer.observe(frame.parentElement);
+    // Unos fotogramas tras montar, para medir el layout definitivo aunque
+    // la ventana se acabe de redimensionar.
+    const settleTimers = [0, 120, 400].map((ms) => window.setTimeout(fitToFrame, ms));
+    return () => {
+      cancelAnimationFrame(frameId);
+      for (const timer of settleTimers) window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, []);
+
+  // Redibuja el estado confirmado y los lotes locales aún no confirmados.
+  // También se redibuja al cambiar el tamaño visible: algunos navegadores
+  // no repintan el contenido de un canvas redimensionado con CSS.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (canvas === null || canvas === undefined || ctx === null || ctx === undefined) return;
 
     if (lastRevisionRef.current !== revision) {
       lastRevisionRef.current = revision;
@@ -147,12 +232,20 @@ export function DrawingCanvas({
       (stroke) => !committedIds.has(stroke.strokeId),
     );
 
-    ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-    ctx.fillStyle = CANVAS_BACKGROUND;
-    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    const paint = () => {
+      ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      ctx.fillStyle = CANVAS_BACKGROUND;
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      for (const stroke of strokes) paintStroke(ctx, stroke);
+      for (const stroke of pendingRef.current) paintStroke(ctx, stroke);
+    };
 
-    for (const stroke of strokes) paintStroke(ctx, stroke);
-    for (const stroke of pendingRef.current) paintStroke(ctx, stroke);
+    paint();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(paint);
+    observer.observe(canvas);
+    return () => observer.disconnect();
   }, [revision, strokes]);
 
   useEffect(() => {
@@ -318,21 +411,23 @@ export function DrawingCanvas({
         </div>
       ) : null}
 
-      <canvas
-        ref={canvasRef}
-        className={`drawing-canvas${canDraw ? "" : " drawing-canvas--readonly"}`}
-        width={CANVAS_WIDTH}
-        height={CANVAS_HEIGHT}
-        role="img"
-        aria-label={canDraw ? "Lienzo de dibujo" : "Lienzo de dibujo en modo observador"}
-        aria-describedby={helpId}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishStroke}
-        onPointerCancel={finishStroke}
-      />
+      <div className="canvas-frame" ref={frameRef}>
+        <canvas
+          ref={canvasRef}
+          className={`drawing-canvas${canDraw ? "" : " drawing-canvas--readonly"}`}
+          width={CANVAS_WIDTH}
+          height={CANVAS_HEIGHT}
+          role="img"
+          aria-label={canDraw ? "Lienzo de dibujo" : "Lienzo de dibujo en modo observador"}
+          aria-describedby={helpId}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishStroke}
+          onPointerCancel={finishStroke}
+        />
+      </div>
 
-      <p id={helpId} className="hint" aria-live="polite">
+      <p id={helpId} className={hideHelp ? "visually-hidden" : "hint"} aria-live="polite">
         {status}
       </p>
     </div>

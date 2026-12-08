@@ -340,6 +340,22 @@ Cambio de puntuación: orden y rapidez (local, 2026-12-08):
 - Las suites de integración crean muchos usuarios seguidos; si se ejecutan varias en menos de un
   minuto, el limitador de `/api/session` devuelve `429` y hay que esperar a que venza la ventana.
 
+## Pantalla de partida (2026-12-08)
+
+Durante la partida la interfaz funciona como un tablero:
+
+- En escritorio y portátil: turno, palabra y lienzo en la columna principal, con el marcador y el
+  chat fijos a la derecha. Todo cabe en la ventana sin deslizar la página.
+- En móvil: una sola columna con la cabecera del turno fija arriba, el lienzo a ancho completo y
+  el chat justo debajo; el marcador y la lista de jugadores quedan a continuación.
+- El código de sala, el estado de conexión y «Salir de la sala» están en la barra superior, así
+  que no hay paneles de relleno durante el juego.
+- El lienzo se adapta al espacio disponible y se redibuja al cambiar el tamaño de la ventana.
+
+Verificado con Chrome headless a 1440×900, 1280×720 y 390×844: temporizador, palabra, lienzo,
+marcador y chat visibles, sin scroll de página en escritorio y portátil. No se modificó el
+servidor, el protocolo ni el esquema.
+
 Limitaciones conocidas:
 
 - La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.

@@ -221,6 +221,16 @@ Criterios: - Se puede jugar en móvil y escritorio. - Los controles
 principales son accesibles por teclado cuando aplique. - Los sonidos
 pueden silenciarse. - La interfaz comunica desconexiones y errores.
 
+**Tablero de partida responsive (2026-12-08):** durante la partida la
+sala usa un tablero de dos columnas en escritorio —turno, palabra,
+herramientas y lienzo a la izquierda; marcador y chat fijos a la derecha—
+y una sola columna en móvil, con el chat antes que el marcador. El alto
+del tablero se calcula desde la ventana y el ancho del lienzo a partir de
+él, de modo que en escritorio y portátil todo es visible sin deslizar la
+página. El código de sala y el botón de salir se compactan en la barra
+superior, y jugadores pasa a un desplegable. Verificado con un navegador
+real a 1440×900, 1280×720 y 390×844.
+
 ### Fase 7 --- Seguridad, rendimiento y publicación
 
 Entregables: - Pruebas de carga. - Pruebas con 12 clientes. - Rate

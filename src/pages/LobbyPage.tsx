@@ -15,7 +15,8 @@ import {
 import { TEAM_NAMES, type GameSettings, type TeamId } from "../../shared/game";
 import { Avatar } from "../components/Avatar";
 import { DrawingCanvas } from "../features/canvas/DrawingCanvas";
-import { GamePanel } from "../features/game/GamePanel";
+import { LobbySetup } from "../features/game/GamePanel";
+import { PlayScreen } from "../features/game/PlayScreen";
 import { ProfileForm } from "../features/profile/ProfileForm";
 import { useSession } from "../features/profile/useSession";
 import { api, ApiError, shareUrl, type RoomInfo } from "../lib/api";
@@ -546,34 +547,63 @@ export function LobbyPage({ code }: { code: string }) {
   const youId = snapshot?.you.playerId ?? session.player.id;
   const drawer = players.find((player) => player.id === snapshot?.drawerId) ?? null;
 
+  const inMatch = game !== null;
+
   return (
-    <main className="page">
+    <main className={`page${inMatch ? " page--playing" : ""}`}>
       <div className="topbar">
-        <button type="button" className="button--ghost" onClick={() => navigate("/")}>
-          ← Inicio
-        </button>
-        <span className={`status status--${connection}`} aria-live="polite">
-          {connection === "abierto"
-            ? "En directo"
-            : connection === "conectando"
-              ? "Conectando…"
-              : "Desconectado"}
-        </span>
+        <div className="topbar__left">
+          <button type="button" className="button--ghost" onClick={() => navigate("/")}>
+            ← Inicio
+          </button>
+          {inMatch && (
+            <span className="room-badge" title="Sala privada">
+              {code}
+            </span>
+          )}
+          <span className={`status status--${connection}`} aria-live="polite">
+            {connection === "abierto"
+              ? "En directo"
+              : connection === "conectando"
+                ? "Conectando…"
+                : "Desconectado"}
+          </span>
+        </div>
+        {inMatch && (
+          <div className="topbar__actions">
+            {connection === "cerrado" && terminalError === null && (
+              <button type="button" onClick={() => setAttempt((value) => value + 1)}>
+                Reconectar
+              </button>
+            )}
+            <button type="button" className="button--secondary" onClick={leaveRoom}>
+              Salir de la sala
+            </button>
+          </div>
+        )}
       </div>
 
-      <section className="panel lobby-head">
-        <div>
-          <p className="eyebrow">Sala privada</p>
-          <h1 className="room-code">{code}</h1>
-          <p className="hint">
-            {players.length} de {capacity} jugadores
-            {isHost ? " · Eres el anfitrión" : ""}
-          </p>
-        </div>
-        <button type="button" onClick={() => void copyLink()}>
-          Copiar enlace
-        </button>
-      </section>
+      {notice !== null && (
+        <p className="banner banner--info" role="status" aria-live="polite">
+          {notice}
+        </p>
+      )}
+
+      {!inMatch && (
+        <section className="panel lobby-head">
+          <div>
+            <p className="eyebrow">Sala privada</p>
+            <h1 className="room-code">{code}</h1>
+            <p className="hint">
+              {players.length} de {capacity} jugadores
+              {isHost ? " · Eres el anfitrión" : ""}
+            </p>
+          </div>
+          <button type="button" onClick={() => void copyLink()}>
+            Copiar enlace
+          </button>
+        </section>
+      )}
 
       {terminalError !== null ? (
         <section className="panel" aria-labelledby="lobby-error-title">
@@ -611,134 +641,135 @@ export function LobbyPage({ code }: { code: string }) {
             Volver al inicio
           </button>
         </section>
+      ) : game !== null ? (
+        <PlayScreen
+          game={game}
+          players={players}
+          youId={youId}
+          isHost={isHost}
+          connected={connection === "abierto"}
+          messages={messages}
+          serverOffset={serverOffset}
+          onSelectWord={selectWord}
+          onChat={sendChat}
+          onStart={() => startMatch(game.settings)}
+          canvas={
+            <DrawingCanvas
+              canDraw={canDraw}
+              drawerName={drawer?.displayName ?? null}
+              strokes={canvasStrokes}
+              revision={canvasRevision}
+              hideHelp
+              statusText={
+                game.phase === "DRAWING"
+                  ? canDraw
+                    ? "Dibuja la palabra. El resto intenta adivinarla."
+                    : `${drawer?.displayName ?? "El dibujante"} está dibujando.`
+                  : "El lienzo está en pausa."
+              }
+              onStroke={sendStroke}
+              onClear={clearCanvas}
+            />
+          }
+        />
       ) : (
-        <>
-          <GamePanel
-            status={snapshot?.status ?? "WAITING"}
-            game={game}
-            players={players}
-            youId={youId}
-            isHost={isHost}
+        <div className="lobby-layout">
+          <LobbySetup
             connected={connection === "abierto"}
-            messages={messages}
-            serverOffset={serverOffset}
+            players={players}
+            isHost={isHost}
             customWords={snapshot?.customWords ?? []}
             onStart={startMatch}
-            onSelectWord={selectWord}
-            onChat={sendChat}
             onSetTeam={setTeam}
             onAutoAssignTeams={autoAssignTeams}
             onAddCustomWords={addCustomWords}
             onRemoveCustomWord={removeCustomWord}
           />
 
-          <section className="panel" aria-labelledby="canvas-title">
-            <div className="canvas-head">
-              <div>
-                <h2 id="canvas-title">
-                  {game === null
-                    ? "Lienzo de práctica"
-                    : game.phase === "DRAWING"
-                      ? "Lienzo del turno"
-                      : "Lienzo"}
-                </h2>
-                <p className="hint">
-                  {game === null
-                    ? "Mientras esperáis, el anfitrión dibuja y el resto observa. Los trazos se sincronizan en tiempo real y se recuperan al reconectar."
-                    : game.phase === "DRAWING"
-                      ? game.youAreDrawer
-                        ? "Es tu turno: dibuja la palabra para que el resto la adivine."
-                        : `${drawer?.displayName ?? "El dibujante"} está dibujando. Escribe tu respuesta en el chat.`
-                      : "El dibujo permanece visible hasta que empiece el siguiente turno."}
-                </p>
+          <div className="lobby-aside">
+            <section className="panel" aria-labelledby="canvas-title">
+              <div className="canvas-head">
+                <div>
+                  <h2 id="canvas-title">Lienzo de práctica</h2>
+                  <p className="hint">
+                    Mientras esperáis, el anfitrión dibuja y el resto observa. Los trazos se
+                    sincronizan en tiempo real y se recuperan al reconectar.
+                  </p>
+                </div>
               </div>
-            </div>
-            <DrawingCanvas
-              canDraw={canDraw}
-              drawerName={drawer?.displayName ?? null}
-              strokes={canvasStrokes}
-              revision={canvasRevision}
-              statusText={
-                game === null
-                  ? undefined
-                  : game.phase === "DRAWING"
-                    ? canDraw
-                      ? "Dibuja la palabra. El resto intenta adivinarla."
-                      : `${drawer?.displayName ?? "El dibujante"} está dibujando.`
-                    : "El lienzo está en pausa."
-              }
-              onStroke={sendStroke}
-              onClear={clearCanvas}
-            />
-          </section>
+              <div className="canvas-stage canvas-stage--practice">
+                <DrawingCanvas
+                  canDraw={canDraw}
+                  drawerName={drawer?.displayName ?? null}
+                  strokes={canvasStrokes}
+                  revision={canvasRevision}
+                  onStroke={sendStroke}
+                  onClear={clearCanvas}
+                />
+              </div>
+            </section>
 
-          <section className="panel" aria-labelledby="players-title">
-            <h2 id="players-title">Jugadores</h2>
-            {players.length === 0 ? (
-              <p className="hint">Conectando con la sala…</p>
-            ) : (
-              <ul className="player-grid">
-                {players.map((player) => (
-                  <li
-                    key={player.id}
-                    className={`player-card${player.connected ? "" : " player-card--offline"}`}
-                  >
-                    <Avatar
-                      avatarId={player.avatarId}
-                      size="md"
-                      dimmed={!player.connected}
-                    />
-                    <div className="player-card__body">
-                      <p className="player-card__name">
-                        {player.displayName}
-                        {player.id === youId ? " (tú)" : ""}
-                      </p>
-                      <p className="player-card__meta">
-                        {player.isHost ? "👑 Anfitrión" : "Jugador"}
-                        {player.teamId === null ? "" : ` · ${TEAM_NAMES[player.teamId]}`}
-                        {player.connected ? "" : " · desconectado"}
-                      </p>
-                    </div>
-                    {game === null && isHost && !player.isHost && (
-                      <button
-                        type="button"
-                        className="button--danger button--small"
-                        onClick={() => kickPlayer(player.id)}
-                        aria-label={`Expulsar a ${player.displayName}`}
-                      >
-                        Expulsar
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className="panel" aria-labelledby="room-actions-title">
-            <h2 id="room-actions-title">Sala</h2>
-            <p>
-              {game === null
-                ? "Comparte el código o el enlace. La partida empezará cuando el anfitrión la inicie."
-                : "Puedes salir en cualquier momento. Si recargas la página, recuperarás tu sitio en la partida."}
-            </p>
-            <div className="actions">
-              <button type="button" className="button--secondary" onClick={leaveRoom}>
-                Salir de la sala
-              </button>
-              {connection === "cerrado" && terminalError === null && (
-                <button type="button" onClick={() => setAttempt((value) => value + 1)}>
-                  Reconectar
-                </button>
+            <section className="panel" aria-labelledby="players-title">
+              <h2 id="players-title">Jugadores</h2>
+              {players.length === 0 ? (
+                <p className="hint">Conectando con la sala…</p>
+              ) : (
+                <ul className="player-grid">
+                  {players.map((player) => (
+                    <li
+                      key={player.id}
+                      className={`player-card${player.connected ? "" : " player-card--offline"}`}
+                    >
+                      <Avatar
+                        avatarId={player.avatarId}
+                        size="md"
+                        dimmed={!player.connected}
+                      />
+                      <div className="player-card__body">
+                        <p className="player-card__name">
+                          {player.displayName}
+                          {player.id === youId ? " (tú)" : ""}
+                        </p>
+                        <p className="player-card__meta">
+                          {player.isHost ? "👑 Anfitrión" : "Jugador"}
+                          {player.teamId === null ? "" : ` · ${TEAM_NAMES[player.teamId]}`}
+                          {player.connected ? "" : " · desconectado"}
+                        </p>
+                      </div>
+                      {isHost && !player.isHost && (
+                        <button
+                          type="button"
+                          className="button--danger button--small"
+                          onClick={() => kickPlayer(player.id)}
+                          aria-label={`Expulsar a ${player.displayName}`}
+                        >
+                          Expulsar
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
               )}
-            </div>
-            {notice !== null && (
-              <p className="alert alert--info" role="status">
-                {notice}
+            </section>
+
+            <section className="panel" aria-labelledby="room-actions-title">
+              <h2 id="room-actions-title">Sala</h2>
+              <p>
+                Comparte el código o el enlace. La partida empezará cuando el anfitrión la inicie.
               </p>
-            )}
-          </section>
-        </>
+              <div className="actions">
+                <button type="button" className="button--secondary" onClick={leaveRoom}>
+                  Salir de la sala
+                </button>
+                {connection === "cerrado" && terminalError === null && (
+                  <button type="button" onClick={() => setAttempt((value) => value + 1)}>
+                    Reconectar
+                  </button>
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
       )}
     </main>
   );
