@@ -356,6 +356,9 @@ Verificado con Chrome headless a 1440×900, 1280×720 y 390×844: temporizador, 
 marcador y chat visibles, sin scroll de página en escritorio y portátil. No se modificó el
 servidor, el protocolo ni el esquema.
 
+Desplegado en el Worker `9ccd04b1-ed46-4b33-b416-e715a79b7c6b` el 2026-12-08 y comprobado contra
+el preview con el mismo navegador headless.
+
 Limitaciones conocidas:
 
 - La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.
