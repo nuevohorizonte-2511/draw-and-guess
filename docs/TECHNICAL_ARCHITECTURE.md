@@ -115,8 +115,11 @@ equipos no vacíos y pool mínimo antes de crear la partida.
 Las conexiones WebSocket deben usar la Hibernation API
 (`ctx.acceptWebSocket`, `webSocketMessage`, `webSocketClose`,
 `webSocketError`). No usar `server.accept()`: mantiene el objeto activo y
-factura duración durante toda la conexión. Las respuestas automáticas
-(`setWebSocketAutoResponse`) son preferibles para latidos.
+factura duración durante toda la conexión. El latido de transporte usa
+`setWebSocketAutoResponse` con los frames `ping`/`pong`: el runtime
+responde sin despertar al Durable Object, así que la conexión sobrevive a
+la hibernación sin coste de duración. La presencia se calcula con
+`ctx.getWebSockets()`, no con la columna `members.connected`.
 
 ### 3.4 D1
 
@@ -356,6 +359,18 @@ siempre será un evento validado por servidor.
 -   Si el anfitrión desaparece definitivamente, transferir el rol al
     participante conectado con mayor antigüedad, salvo que la sala se
     cierre.
+
+**Implementado (2026-12-07).** La presencia se deriva de los sockets
+vivos (`ctx.getWebSockets()`): un jugador con varias pestañas sigue
+presente hasta cerrar la última. Los sockets cuyo cierre ya se procesa se
+excluyen de los snapshots difundidos en ese instante. El cliente envía un
+latido `ping` cada 15 s y espera `pong`; si pasan 40 s sin respuesta,
+cierra el socket y reconecta con espera exponencial (1–10 s, máximo 8
+intentos). El cierre o error de un socket anterior no altera al vigente.
+La gracia del anfitrión sigue siendo de 60 s: reconectar antes la cancela
+y conserva el rol; tras vencer, se transfiere al conectado más antiguo.
+Tras cualquier reconexión se reenvían `ROOM_SNAPSHOT` y
+`CANVAS_SNAPSHOT`, de modo que el lienzo y el rol se recuperan solos.
 
 ## 12. Persistencia y consistencia
 

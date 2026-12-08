@@ -157,6 +157,33 @@ palabras de sala se validan en el borde del servidor.
 comprobaciones contra el preview y el bundle desplegado no contiene el
 banco de palabras. No se aplicó ninguna migración D1.
 
+### Incidencia post-Fase 4 --- presencia y reconexión (2026-12-07)
+
+Síntoma reportado: al reconectar, el anfitrión perdía el rol; los
+jugadores se veían como desconectados sin estarlo y el dibujo del otro no
+aparecía.
+
+Causa: la presencia dependía de la columna `members.connected` y de
+eventos de cierre que podían llegar tarde o no llegar; además, el cierre
+de un socket anterior borraba la referencia al socket nuevo en el
+cliente, de modo que los envíos de trazos se descartaban y la interfaz
+mostraba «Desconectado». Sin latido, una conexión medio abierta podía
+permanecer muerta más de 60 s y provocar la transferencia del anfitrión.
+
+Corrección: presencia derivada de los sockets vivos del Durable Object;
+exclusión de los sockets en cierre; latido `ping`/`pong` con respuesta
+automática del runtime; reconexión automática con espera exponencial;
+ignorar eventos del socket anterior; y cancelación de la gracia al
+reconectar el anfitrión. Se añade `tests/unit/presence.test.ts` y una
+suite de integración de 8 comprobaciones (presencia mutua, latido,
+reconexión sin perder el rol, dibujo visible, varias pestañas y
+reconexión dentro de la gracia), más la transferencia tras 60 s.
+
+Criterios de aceptación: reconectar antes de 60 s conserva el rol; el
+cierre de una pestaña antigua no marca desconectado al jugador; los
+trazos del dibujante llegan al resto tras reconectar; el anfitrión solo
+se transfiere al vencer la gracia y sin conexiones vivas.
+
 ### Fase 5 --- Perfiles, historial y ranking
 
 Entregables: - Persistencia de partidas. - Estadísticas. - Historial. -
@@ -221,6 +248,8 @@ Pruebas y despliegue.
 -   Validación de rol.
 -   Persistencia de resultados.
 -   Idempotencia.
+-   Presencia con varios sockets y cierre del socket anterior.
+-   Latido `ping`/`pong` y reconexión sin perder el rol.
 
 ### Multijugador
 

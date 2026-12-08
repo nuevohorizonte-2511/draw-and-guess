@@ -34,6 +34,15 @@ const CLOSE_MESSAGES: Record<number, string> = {
   [ROOM_CLOSE_CODES.unauthorized]: "Tu sesión no es válida. Vuelve a entrar.",
 };
 
+// El latido mantiene viva la conexión a través del borde de Cloudflare y
+// detecta sockets medio abiertos (red perdida, suspensión del equipo) que
+// nunca disparan `close` en el navegador.
+const HEARTBEAT_INTERVAL_MS = 15_000;
+const HEARTBEAT_TIMEOUT_MS = 40_000;
+const RECONNECT_MAX_ATTEMPTS = 8;
+const RECONNECT_BASE_DELAY_MS = 1_000;
+const RECONNECT_MAX_DELAY_MS = 10_000;
+
 export function LobbyPage({ code }: { code: string }) {
   const { session, save } = useSession();
   const [avatars, setAvatars] = useState<AvatarDefinition[]>([]);
@@ -101,137 +110,245 @@ export function LobbyPage({ code }: { code: string }) {
     if (!authenticated || info === null || !info.canJoin) return;
 
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(
-      `${protocol}://${window.location.host}/api/rooms/${encodeURIComponent(code)}/ws`,
-    );
-    socketRef.current = socket;
-    canvasSequenceRef.current = -1;
-    matchStartedAtRef.current = null;
-    setCanvasStrokes([]);
-    setMessages([]);
-    setConnection("conectando");
+    const url = `${protocol}://${window.location.host}/api/rooms/${encodeURIComponent(code)}/ws`;
 
-    const requestCanvas = () => {
-      if (socket.readyState !== WebSocket.OPEN) return;
-      const now = Date.now();
-      if (now - canvasSyncAtRef.current < 1000) return;
-      canvasSyncAtRef.current = now;
-      socket.send(
-        JSON.stringify({ type: "CANVAS_REQUEST", version: ROOM_PROTOCOL_VERSION }),
-      );
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let reconnectAttempts = 0;
+
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
     };
 
-    socket.addEventListener("open", () => {
-      setConnection("abierto");
-    });
+    const stopHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
 
-    socket.addEventListener("message", (event) => {
-      if (typeof event.data !== "string") return;
-
-      let message: RoomServerMessage;
-      try {
-        message = JSON.parse(event.data) as RoomServerMessage;
-      } catch {
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer !== null) return;
+      if (reconnectAttempts >= RECONNECT_MAX_ATTEMPTS) {
+        setNotice("No se pudo reconectar. Pulsa «Reconectar» para volver a intentarlo.");
         return;
       }
+      reconnectAttempts += 1;
+      const delay = Math.min(
+        RECONNECT_BASE_DELAY_MS * 2 ** (reconnectAttempts - 1),
+        RECONNECT_MAX_DELAY_MS,
+      );
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, delay);
+    };
 
-      switch (message.type) {
-        case "ROOM_SNAPSHOT": {
-          const startedAt = message.game?.matchStartedAt ?? null;
-          if (startedAt !== null && startedAt !== matchStartedAtRef.current) {
-            matchStartedAtRef.current = startedAt;
-            setMessages([]);
+    const connect = () => {
+      if (disposed) return;
+
+      const current = new WebSocket(url);
+      socket = current;
+      socketRef.current = current;
+      canvasSequenceRef.current = -1;
+      matchStartedAtRef.current = null;
+      setCanvasStrokes([]);
+      setConnection("conectando");
+      let lastSeenAt = Date.now();
+
+      // Solo el socket vigente puede mutar el estado: el cierre de una
+      // conexión anterior (p. ej. al reconectar) no debe borrar la nueva.
+      const isCurrent = () => socketRef.current === current;
+
+      const requestCanvas = () => {
+        if (current.readyState !== WebSocket.OPEN) return;
+        const now = Date.now();
+        if (now - canvasSyncAtRef.current < 1000) return;
+        canvasSyncAtRef.current = now;
+        current.send(
+          JSON.stringify({ type: "CANVAS_REQUEST", version: ROOM_PROTOCOL_VERSION }),
+        );
+      };
+
+      current.addEventListener("open", () => {
+        if (!isCurrent()) {
+          try {
+            current.close();
+          } catch {
+            // La conexión pudo cerrarse antes de este evento.
           }
-          setServerOffset(message.serverTime - Date.now());
-          setSnapshot(message);
-          break;
+          return;
         }
-        case "CANVAS_SNAPSHOT":
-          canvasSequenceRef.current = message.sequence;
-          setCanvasStrokes(message.strokes);
-          setCanvasRevision((value) => value + 1);
-          break;
-        case "DRAW_EVENT": {
-          const sequence = message.stroke.sequence;
-          if (sequence === canvasSequenceRef.current + 1) {
-            canvasSequenceRef.current = sequence;
-            setCanvasStrokes((current) => {
-              const next = [...current, message.stroke];
-              // Refleja el recorte del servidor para no acumular un
-              // historial mayor que el que se recuperaría al reconectar.
-              const oldestAllowed = sequence - CANVAS_MAX_STROKES;
-              const firstKept = next.findIndex(
-                (stroke) => stroke.sequence > oldestAllowed,
-              );
-              return firstKept > 0 ? next.slice(firstKept) : next;
-            });
-          } else if (sequence > canvasSequenceRef.current + 1) {
-            requestCanvas();
+        reconnectAttempts = 0;
+        lastSeenAt = Date.now();
+        setConnection("abierto");
+
+        stopHeartbeat();
+        heartbeatTimer = setInterval(() => {
+          if (!isCurrent()) {
+            stopHeartbeat();
+            return;
           }
-          break;
-        }
-        case "CANVAS_CLEARED": {
-          const sequence = message.sequence;
-          if (sequence === canvasSequenceRef.current + 1) {
-            canvasSequenceRef.current = sequence;
-            setCanvasStrokes([]);
-            setCanvasRevision((value) => value + 1);
-          } else if (sequence > canvasSequenceRef.current + 1) {
-            requestCanvas();
+          if (current.readyState === WebSocket.OPEN) {
+            // Se responde desde el runtime sin despertar al Durable Object.
+            current.send("ping");
           }
-          break;
-        }
-        case "CHAT_EVENT":
-          setMessages((current) => [...current, message.message].slice(-100));
-          break;
-        case "PLAYER_JOINED":
-          setNotice(`${message.player.displayName} se ha unido a la sala.`);
-          break;
-        case "PLAYER_LEFT":
-          setNotice(
-            message.reason === "kicked"
-              ? "Un jugador ha sido expulsado."
-              : "Un jugador ha salido de la sala.",
-          );
-          break;
-        case "HOST_CHANGED":
-          setNotice("El rol de anfitrión ha cambiado.");
-          break;
-        case "ROOM_CLOSED":
-          setTerminalError("La sala se ha cerrado por inactividad.");
-          break;
-        case "ERROR":
-          if (message.code === "ROOM_IN_PROGRESS") {
-            setTerminalError(message.message);
+          if (document.hidden) {
+            // En segundo plano los timers se aceleran o throttlean; la
+            // falta de respuesta aquí no significa que la conexión murió.
+            lastSeenAt = Date.now();
+            return;
+          }
+          if (Date.now() - lastSeenAt > HEARTBEAT_TIMEOUT_MS) {
+            // El socket parece vivo pero no responde: forzar el cierre
+            // para que el evento `close` programe la reconexión.
+            stopHeartbeat();
             try {
-              socket.close();
+              current.close(1001, "Sin respuesta");
             } catch {
               // La conexión ya puede estar cerrada.
             }
-          } else {
-            setNotice(message.message);
+            return;
           }
-          break;
-        case "PONG":
-          break;
-      }
-    });
+        }, HEARTBEAT_INTERVAL_MS);
+      });
 
-    socket.addEventListener("close", (event) => {
-      setConnection("cerrado");
-      socketRef.current = null;
-      const message = CLOSE_MESSAGES[event.code];
-      if (message !== undefined) setTerminalError(message);
-    });
+      current.addEventListener("message", (event) => {
+        if (!isCurrent()) return;
+        lastSeenAt = Date.now();
+        if (typeof event.data !== "string") return;
+        // Respuesta automática del runtime al latido de transporte.
+        if (event.data === "pong") return;
 
-    socket.addEventListener("error", () => {
-      setConnection("cerrado");
-    });
+        let message: RoomServerMessage;
+        try {
+          message = JSON.parse(event.data) as RoomServerMessage;
+        } catch {
+          return;
+        }
+
+        switch (message.type) {
+          case "ROOM_SNAPSHOT": {
+            const startedAt = message.game?.matchStartedAt ?? null;
+            if (startedAt !== null && startedAt !== matchStartedAtRef.current) {
+              matchStartedAtRef.current = startedAt;
+              setMessages([]);
+            }
+            setServerOffset(message.serverTime - Date.now());
+            setSnapshot(message);
+            break;
+          }
+          case "CANVAS_SNAPSHOT":
+            canvasSequenceRef.current = message.sequence;
+            setCanvasStrokes(message.strokes);
+            setCanvasRevision((value) => value + 1);
+            break;
+          case "DRAW_EVENT": {
+            const sequence = message.stroke.sequence;
+            if (sequence === canvasSequenceRef.current + 1) {
+              canvasSequenceRef.current = sequence;
+              setCanvasStrokes((currentStrokes) => {
+                const next = [...currentStrokes, message.stroke];
+                // Refleja el recorte del servidor para no acumular un
+                // historial mayor que el que se recuperaría al reconectar.
+                const oldestAllowed = sequence - CANVAS_MAX_STROKES;
+                const firstKept = next.findIndex(
+                  (stroke) => stroke.sequence > oldestAllowed,
+                );
+                return firstKept > 0 ? next.slice(firstKept) : next;
+              });
+            } else if (sequence > canvasSequenceRef.current + 1) {
+              requestCanvas();
+            }
+            break;
+          }
+          case "CANVAS_CLEARED": {
+            const sequence = message.sequence;
+            if (sequence === canvasSequenceRef.current + 1) {
+              canvasSequenceRef.current = sequence;
+              setCanvasStrokes([]);
+              setCanvasRevision((value) => value + 1);
+            } else if (sequence > canvasSequenceRef.current + 1) {
+              requestCanvas();
+            }
+            break;
+          }
+          case "CHAT_EVENT":
+            setMessages((currentMessages) =>
+              [...currentMessages, message.message].slice(-100),
+            );
+            break;
+          case "PLAYER_JOINED":
+            setNotice(`${message.player.displayName} se ha unido a la sala.`);
+            break;
+          case "PLAYER_LEFT":
+            setNotice(
+              message.reason === "kicked"
+                ? "Un jugador ha sido expulsado."
+                : "Un jugador ha salido de la sala.",
+            );
+            break;
+          case "HOST_CHANGED":
+            setNotice("El rol de anfitrión ha cambiado.");
+            break;
+          case "ROOM_CLOSED":
+            setTerminalError("La sala se ha cerrado por inactividad.");
+            break;
+          case "ERROR":
+            if (message.code === "ROOM_IN_PROGRESS") {
+              setTerminalError(message.message);
+              try {
+                current.close();
+              } catch {
+                // La conexión ya puede estar cerrada.
+              }
+            } else {
+              setNotice(message.message);
+            }
+            break;
+          case "PONG":
+            break;
+        }
+      });
+
+      current.addEventListener("close", (event) => {
+        if (!isCurrent()) return;
+        stopHeartbeat();
+        socketRef.current = null;
+        socket = null;
+        setConnection("cerrado");
+
+        const closeMessage = CLOSE_MESSAGES[event.code];
+        if (closeMessage !== undefined) {
+          setTerminalError(closeMessage);
+          return;
+        }
+        scheduleReconnect();
+      });
+
+      current.addEventListener("error", () => {
+        if (!isCurrent()) return;
+        // El evento `close` llega después y decide si reconectar.
+        setConnection("cerrado");
+      });
+    };
+
+    connect();
 
     return () => {
-      socketRef.current = null;
+      disposed = true;
+      clearReconnect();
+      stopHeartbeat();
+      const active = socket;
+      socket = null;
+      if (socketRef.current === active) socketRef.current = null;
       try {
-        socket.close(1000, "Salida");
+        active?.close(1000, "Salida");
       } catch {
         // La conexión ya puede estar cerrada.
       }

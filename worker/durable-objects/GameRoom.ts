@@ -56,10 +56,19 @@ import {
   pickWordOptions,
   type WordOption,
 } from "../game/logic";
+import {
+  connectedPlayerIds,
+  hasOtherConnection,
+  type SocketPresence,
+} from "../game/presence";
 import { WORD_BANK } from "../game/words";
 
 const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
 const HOST_TRANSFER_GRACE_MS = 60 * 1000;
+// Latido de transporte: el runtime responde sin despertar al Durable
+// Object, de modo que la conexión sigue viva durante la hibernación.
+const HEARTBEAT_REQUEST = "ping";
+const HEARTBEAT_RESPONSE = "pong";
 const MESSAGE_LIMIT = 30;
 const DRAW_MESSAGE_LIMIT = 150;
 const MESSAGE_WINDOW_MS = 10_000;
@@ -236,9 +245,16 @@ function parseRoundResult(raw: string | null): RoundResultView | null {
 export class GameRoom extends DurableObject<Env> {
   private messageWindows = new Map<string, { count: number; resetAt: number }>();
   private drawWindows = new Map<string, { count: number; resetAt: number }>();
+  // Sockets cuyo cierre ya se está procesando. `getWebSockets()` puede
+  // seguir devolviéndolos dentro del handler de cierre, y no deben contar
+  // como presencia en los snapshots que se difunden en ese momento.
+  private closingSockets = new WeakSet<WebSocket>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(HEARTBEAT_REQUEST, HEARTBEAT_RESPONSE),
+    );
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS lobby (
@@ -567,7 +583,7 @@ export class GameRoom extends DurableObject<Env> {
       status: lobby.status,
       phase: game?.phase ?? null,
       playerCount: members.length,
-      connectedCount: members.filter((member) => member.connected === 1).length,
+      connectedCount: connectedPlayerIds(this.socketPresence()).size,
       capacity: lobby.capacity,
       isMember: playerId !== null && members.some((member) => member.player_id === playerId),
     });
@@ -661,7 +677,7 @@ export class GameRoom extends DurableObject<Env> {
         {
           type: "PLAYER_JOINED",
           version: ROOM_PROTOCOL_VERSION,
-          player: this.toView(me, updated),
+          player: this.toView(me, updated, connectedPlayerIds(this.socketPresence())),
           players: this.toViews(members, updated),
         },
         server,
@@ -727,6 +743,7 @@ export class GameRoom extends DurableObject<Env> {
     this.touchLobby();
 
     for (const socket of this.socketsOf(targetPlayerId)) {
+      this.closingSockets.add(socket);
       this.closeQuietly(socket, ROOM_CLOSE_CODES.kicked, "Expulsado por el anfitrión");
     }
 
@@ -761,6 +778,7 @@ export class GameRoom extends DurableObject<Env> {
         playerId,
       );
       for (const socket of this.socketsOf(playerId)) {
+        this.closingSockets.add(socket);
         this.closeQuietly(socket, 1000, "Salida durante la partida");
       }
       this.broadcast({
@@ -780,6 +798,7 @@ export class GameRoom extends DurableObject<Env> {
     this.touchLobby();
 
     for (const socket of this.socketsOf(playerId)) {
+      this.closingSockets.add(socket);
       this.closeQuietly(socket, 1000, "Salida voluntaria");
     }
 
@@ -820,8 +839,9 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     // Solo participan los jugadores conectados en el momento de iniciar.
+    const connected = connectedPlayerIds(this.socketPresence());
     const participants = this.readMembers()
-      .filter((member) => member.connected === 1)
+      .filter((member) => connected.has(member.player_id))
       .sort((a, b) => a.joined_at - b.joined_at);
 
     if (participants.length < 2) {
@@ -984,8 +1004,12 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     const members = this.readMembers();
-    const connected = members.filter((member) => member.connected === 1);
-    const assignment = assignTeamsBalanced(connected.map((member) => member.player_id));
+    const connected = connectedPlayerIds(this.socketPresence());
+    const assignment = assignTeamsBalanced(
+      members
+        .filter((member) => connected.has(member.player_id))
+        .map((member) => member.player_id),
+    );
 
     this.ctx.storage.transactionSync(() => {
       for (const member of members) {
@@ -1317,6 +1341,7 @@ export class GameRoom extends DurableObject<Env> {
     const correct = parseStringArray(game.correct_json);
     const guesserCount = Math.max(0, this.readGamePlayers().length - 1);
     const drawerPoints = scoreForDrawer(correct.length, guesserCount);
+    const connected = connectedPlayerIds(this.socketPresence());
 
     const result = this.ctx.storage.transactionSync((): RoundResultView => {
       if (drawerPoints > 0) {
@@ -1327,7 +1352,7 @@ export class GameRoom extends DurableObject<Env> {
         );
       }
 
-      const scores = this.toGameScores(this.readGamePlayers(), members);
+      const scores = this.toGameScores(this.readGamePlayers(), members, connected);
       const roundResult: RoundResultView = {
         word: game.word,
         correctPlayerIds: correct,
@@ -1546,6 +1571,7 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   private async handleDisconnect(ws: WebSocket): Promise<void> {
+    this.closingSockets.add(ws);
     const playerId = this.attachmentPlayerId(ws);
     if (playerId === null) return;
 
@@ -1557,8 +1583,8 @@ export class GameRoom extends DurableObject<Env> {
 
     const now = Date.now();
     // Un mismo jugador puede tener varias pestañas; sigue presente
-    // mientras le quede al menos una conexión.
-    const stillConnected = this.socketsOf(playerId).some((socket) => socket !== ws);
+    // mientras le quede al menos una conexión distinta de la que se cierra.
+    const stillConnected = hasOtherConnection(this.socketPresence(), playerId, ws);
 
     this.ctx.storage.sql.exec(
       "UPDATE members SET connected = ?, last_seen_at = ? WHERE player_id = ?",
@@ -1598,15 +1624,20 @@ export class GameRoom extends DurableObject<Env> {
 
   private async resolveHostTransfer(lobby: LobbyRow, now: number): Promise<void> {
     const members = this.readMembers();
+    const connected = connectedPlayerIds(this.socketPresence());
     const host = members.find((member) => member.player_id === lobby.host_player_id);
 
-    if (host !== undefined && host.connected === 1) {
+    if (host !== undefined && connected.has(host.player_id)) {
       this.ctx.storage.sql.exec("UPDATE lobby SET host_grace_until = NULL WHERE id = 1");
       return;
     }
 
     const candidate = members
-      .filter((member) => member.connected === 1 && member.player_id !== lobby.host_player_id)
+      .filter(
+        (member) =>
+          connected.has(member.player_id) &&
+          member.player_id !== lobby.host_player_id,
+      )
       .sort((a, b) => a.joined_at - b.joined_at)[0];
 
     if (candidate === undefined) {
@@ -1655,6 +1686,7 @@ export class GameRoom extends DurableObject<Env> {
     this.broadcast({ type: "ROOM_CLOSED", version: ROOM_PROTOCOL_VERSION, reason: "expired" });
 
     for (const socket of this.ctx.getWebSockets()) {
+      this.closingSockets.add(socket);
       this.closeQuietly(socket, ROOM_CLOSE_CODES.closed, "Sala cerrada");
     }
 
@@ -1914,25 +1946,34 @@ export class GameRoom extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Math.min(...deadlines));
   }
 
-  private toView(member: MemberRow, lobby: LobbyRow): RoomPlayerView {
+  private toView(
+    member: MemberRow,
+    lobby: LobbyRow,
+    connected: ReadonlySet<string> = connectedPlayerIds(this.socketPresence()),
+  ): RoomPlayerView {
     return {
       id: member.player_id,
       displayName: member.display_name,
       avatarId: member.avatar_id,
       isHost: member.player_id === lobby.host_player_id,
-      connected: member.connected === 1,
+      connected: connected.has(member.player_id),
       teamId:
         member.team_id === "A" || member.team_id === "B" ? member.team_id : null,
     };
   }
 
-  private toViews(members: MemberRow[], lobby: LobbyRow): RoomPlayerView[] {
-    return members.map((member) => this.toView(member, lobby));
+  private toViews(
+    members: MemberRow[],
+    lobby: LobbyRow,
+    connected: ReadonlySet<string> = connectedPlayerIds(this.socketPresence()),
+  ): RoomPlayerView[] {
+    return members.map((member) => this.toView(member, lobby, connected));
   }
 
   private toGameScores(
     gamePlayers: GamePlayerRow[],
     members: MemberRow[],
+    connected: ReadonlySet<string>,
   ): GameScoreView[] {
     const byId = new Map(members.map((member) => [member.player_id, member]));
     return gamePlayers.map((player) => {
@@ -1943,7 +1984,7 @@ export class GameRoom extends DurableObject<Env> {
         avatarId: member?.avatar_id ?? DEFAULT_AVATAR_ID,
         points: player.points,
         correctGuesses: player.correct_guesses,
-        connected: member?.connected === 1,
+        connected: connected.has(player.player_id),
         teamId: player.team_id === "A" || player.team_id === "B" ? player.team_id : null,
       };
     });
@@ -1982,6 +2023,7 @@ export class GameRoom extends DurableObject<Env> {
     gamePlayers: GamePlayerRow[],
     members: MemberRow[],
     playerId: string,
+    connected: ReadonlySet<string> = connectedPlayerIds(this.socketPresence()),
   ): GameView {
     const isDrawer = game.drawer_id === playerId;
     const revealed = parseNumberArray(game.revealed_json);
@@ -1993,7 +2035,7 @@ export class GameRoom extends DurableObject<Env> {
       id: option.id,
       label: option.label,
     }));
-    const scores = this.toGameScores(gamePlayers, members);
+    const scores = this.toGameScores(gamePlayers, members, connected);
     const teams = game.mode === "teams" ? this.toTeamScores(gamePlayers) : [];
 
     return {
@@ -2034,6 +2076,7 @@ export class GameRoom extends DurableObject<Env> {
     game: GameRow | null,
     gamePlayers: GamePlayerRow[],
     playerId: string,
+    connected: ReadonlySet<string> = connectedPlayerIds(this.socketPresence()),
   ): RoomServerMessage {
     const drawerId =
       lobby.status === "WAITING"
@@ -2059,8 +2102,8 @@ export class GameRoom extends DurableObject<Env> {
         canDraw,
       },
       drawerId,
-      game: game === null ? null : this.gameViewFor(game, gamePlayers, members, playerId),
-      players: this.toViews(members, lobby),
+      game: game === null ? null : this.gameViewFor(game, gamePlayers, members, playerId, connected),
+      players: this.toViews(members, lobby, connected),
       customWords: this.customWordViews(lobby, playerId),
       serverTime: Date.now(),
     };
@@ -2072,11 +2115,15 @@ export class GameRoom extends DurableObject<Env> {
     const members = this.readMembers();
     const game = this.readGame();
     const gamePlayers = game === null ? [] : this.readGamePlayers();
+    const connected = connectedPlayerIds(this.socketPresence());
 
     for (const socket of this.ctx.getWebSockets()) {
       const playerId = this.attachmentPlayerId(socket);
       if (playerId === null) continue;
-      this.send(socket, this.snapshotMessage(lobby, members, game, gamePlayers, playerId));
+      this.send(
+        socket,
+        this.snapshotMessage(lobby, members, game, gamePlayers, playerId, connected),
+      );
     }
   }
 
@@ -2197,6 +2244,17 @@ export class GameRoom extends DurableObject<Env> {
   private attachmentPlayerId(ws: WebSocket): string | null {
     const attachment = ws.deserializeAttachment() as ConnectionAttachment | null;
     return attachment?.playerId ?? null;
+  }
+
+  /** Foto de sockets vivos; fuente de verdad de la presencia. */
+  private socketPresence(): SocketPresence<WebSocket>[] {
+    return this.ctx
+      .getWebSockets()
+      .filter((socket) => !this.closingSockets.has(socket))
+      .map((socket) => ({
+        socket,
+        playerId: this.attachmentPlayerId(socket),
+      }));
   }
 
   private socketsOf(playerId: string): WebSocket[] {

@@ -193,6 +193,13 @@ fechas de gracia/expiración) y `members` (jugador, nombre, avatar,
 `joined_at`, `connected` y `last_seen_at`). La capacidad es 12 y cada
 jugador se identifica por el `playerId` derivado de la cookie.
 
+La presencia real se deriva de los WebSockets aceptados por el Durable
+Object, no de la columna `members.connected`. Esa columna es una caché:
+un jugador sigue conectado mientras tenga al menos un socket vivo, aunque
+el cierre de una pestaña anterior llegue después de abrir otra. Los
+sockets cuyo cierre ya se está procesando se excluyen de los snapshots que
+se difunden en ese mismo instante.
+
 **Fase 2 implementada.** El lienzo se guarda en el mismo SQLite del
 Durable Object, sin migración D1:
 
@@ -508,6 +515,13 @@ importación puede llegar hasta 8 KiB.
 }
 ```
 
+Además del `PING` JSON, el cliente mantiene un latido de transporte con
+un frame de texto plano `ping`. El Durable Object lo configura con
+`setWebSocketAutoResponse` y el runtime responde `pong` sin despertar al
+objeto, por lo que la conexión sigue viva durante la hibernación. El
+latido se envía cada 15 s; si no llega ninguna respuesta en 40 s, el
+cliente cierra el socket y reconecta.
+
 ## 5. Mensajes servidor → cliente
 
 ### 5.0 Mensajes implementados (Fases 1, 2, 3 y 4)
@@ -521,8 +535,11 @@ importación puede llegar hasta 8 KiB.
   un arreglo vacío.
 - `PLAYER_JOINED`: `{ player, players }` para el resto del lobby.
 - `PLAYER_LEFT`: `{ playerId, reason: "left" | "disconnected" | "kicked",
-  players }`.
-- `HOST_CHANGED`: `{ hostPlayerId, players }` tras la gracia de 60 s.
+  players }`. `disconnected` se emite solo cuando el jugador se queda sin
+  ningún socket vivo; el cierre de una pestaña antigua no lo dispara.
+- `HOST_CHANGED`: `{ hostPlayerId, players }` tras la gracia de 60 s. Si
+  el anfitrión vuelve a conectar antes de que venza, la gracia se cancela
+  y conserva el rol.
 - `ROOM_CLOSED`: `{ reason: "expired" | "closed_by_host" }`.
 - `DRAW_EVENT`: `{ stroke }`, donde `stroke` es el trazo validado con la
   `sequence` asignada por el servidor. Se difunde a todos, incluido el
@@ -812,3 +829,22 @@ debe definirse mediante pruebas y reglas explícitas por palabra.
     controlado.
 -   Mantener tipos compartidos en un módulo común importable por
     frontend, Worker y pruebas.
+
+## 10. Latido y reconexión del cliente
+
+-   El cliente abre un WebSocket por pestaña; el servidor admite varios
+    sockets del mismo `playerId` y consolida la presencia.
+-   Latido: `ping` de texto plano cada 15 s y `pong` del runtime. Si no
+    hay respuesta en 40 s, el cliente cierra el socket y reconecta.
+-   Reconexión automática con espera exponencial de 1 s a 10 s, hasta 8
+    intentos consecutivos. El botón `Reconectar` reinicia el ciclo.
+-   Un cierre terminal (`4000`–`4004`, `4401`) no reintenta: muestra el
+    motivo y detiene el cliente.
+-   El cierre o error de un socket anterior nunca modifica el estado del
+    socket vigente; el cliente solo atiende eventos de su conexión actual.
+-   Tras reconectar, el servidor reenvía `ROOM_SNAPSHOT` y
+    `CANVAS_SNAPSHOT`, por lo que el lienzo y el rol se recuperan sin
+    pedir nada extra.
+-   Si el anfitrión sigue desconectado al vencer la gracia de 60 s, el rol
+    pasa al participante conectado con mayor antigüedad. Si vuelve antes,
+    conserva el rol.

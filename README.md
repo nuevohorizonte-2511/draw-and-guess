@@ -14,6 +14,8 @@ y palabras personalizadas por sala.
 - Fase 2: motor Canvas y WebSocket — desplegada y verificada en local y en el preview.
 - Fase 3: partida individual — desplegada y verificada en local y en el preview.
 - Fase 4: equipos y palabras personalizadas — desplegada y verificada en local y en el preview.
+- Incidencia post-Fase 4: presencia y reconexión corregidas el 2026-12-07 (latido, presencia por
+  sockets vivos, reconexión automática y conservación del anfitrión).
 
 Preview:
 
@@ -45,6 +47,9 @@ El servidor es la autoridad del lobby: deriva la identidad de la cookie firmada 
 - Persistencia efímera del lienzo en SQLite del Durable Object, con un máximo de 1200 trazos.
 - Snapshot del lienzo al conectar y solicitud de resincronización si se detecta un hueco.
 - Recuperación del dibujo al recargar o reconectar.
+- Latido `ping`/`pong` cada 15 s (respuesta automática del runtime) y reconexión automática con
+  espera exponencial si la conexión deja de responder. La presencia se calcula con los sockets
+  vivos, así que el cierre de una pestaña anterior no marca desconectado al jugador.
 - Durante `WAITING`, el anfitrión es el dibujante de práctica y el resto observa; durante
   `DRAWING`, dibuja el jugador del turno.
 
@@ -302,6 +307,17 @@ Fase 4 (preview, 2026-12-07):
   configuración, pool mínimo y puntuación de equipo.
 - El bundle desplegado no contiene el banco de palabras ni las palabras de prueba.
 - No se aplicó ninguna migración D1: los Durable Objects existentes migran sus columnas al abrirse.
+
+Incidencia de presencia y reconexión (local, 2026-12-07):
+
+- Corregido que el anfitrión perdiera el rol al reconectar y que ambos jugadores aparecieran
+  desconectados sin estarlo.
+- Causa: el cliente borraba la referencia al socket nuevo cuando llegaba el cierre del anterior, y
+  la presencia dependía de eventos de cierre que podían no llegar (conexiones medio abiertas).
+- La suite de presencia y reconexión supera 8/8 comprobaciones en local: presencia mutua, latido
+  `ping`/`pong`, reconexión sin perder el rol, dibujo visible, varias pestañas, cierre del socket
+  anterior y reconexión dentro de la gracia. La transferencia tras 60 s también se verificó.
+- Las 98 pruebas unitarias pasan, incluidas las nuevas de presencia con varios sockets.
 
 Limitaciones conocidas:
 
