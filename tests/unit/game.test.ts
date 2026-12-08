@@ -12,13 +12,14 @@ import {
   countWordLetters,
   difficultyForWord,
   interleaveTeams,
+  matchWinners,
   maxHintLetters,
   normalizeGuess,
   parseCustomWord,
   parseGameSettings,
   roundForTurn,
   scoreForDrawer,
-  scoreForGuessOrder,
+  scoreForGuess,
   turnDrawerIndex,
   type GameSettings,
   type TeamId,
@@ -189,19 +190,78 @@ describe("normalización y máscara", () => {
 });
 
 describe("puntuación y turnos", () => {
-  it("asigna puntos según el orden de acierto", () => {
-    expect(scoreForGuessOrder(0)).toBe(100);
-    expect(scoreForGuessOrder(1)).toBe(80);
-    expect(scoreForGuessOrder(2)).toBe(60);
-    expect(scoreForGuessOrder(3)).toBe(40);
-    expect(scoreForGuessOrder(9)).toBe(40);
+  it("pondera los puntos del adivinador por orden y tiempo", () => {
+    // Al empezar el turno se obtiene la base completa del orden.
+    expect(scoreForGuess(0, 80_000, 80)).toBe(100);
+    expect(scoreForGuess(1, 80_000, 80)).toBe(85);
+    expect(scoreForGuess(2, 80_000, 80)).toBe(70);
+    expect(scoreForGuess(3, 80_000, 80)).toBe(55);
+    expect(scoreForGuess(9, 80_000, 80)).toBe(55);
+    // Al agotarse el tiempo se aplica el suelo del 40 %.
+    expect(scoreForGuess(0, 0, 80)).toBe(40);
+    expect(scoreForGuess(1, 0, 80)).toBe(34);
+    // A mitad del turno, el factor es 0,7.
+    expect(scoreForGuess(0, 40_000, 80)).toBe(70);
+    expect(scoreForGuess(1, 40_000, 80)).toBe(60);
   });
 
-  it("puntúa al dibujante solo si alguien acierta", () => {
-    expect(scoreForDrawer(0, 3)).toBe(0);
-    expect(scoreForDrawer(1, 3)).toBe(50);
-    expect(scoreForDrawer(3, 3)).toBe(100);
-    expect(scoreForDrawer(2, 2)).toBe(100);
+  it("adivinar antes siempre vale más que después en el mismo instante", () => {
+    for (const remaining of [80_000, 60_000, 40_000, 20_000, 1_000]) {
+      const first = scoreForGuess(0, remaining, 80);
+      const second = scoreForGuess(1, remaining, 80);
+      const third = scoreForGuess(2, remaining, 80);
+      const fourth = scoreForGuess(3, remaining, 80);
+      expect(first > second).toBe(true);
+      expect(second > third).toBe(true);
+      expect(third > fourth).toBe(true);
+    }
+  });
+
+  it("un acierto rápido posterior supera a uno lento anterior", () => {
+    expect(scoreForGuess(1, 72_000, 80)).toBeGreaterThan(
+      scoreForGuess(0, 8_000, 80),
+    );
+  });
+
+  it("acota el tiempo restante a la duración del turno", () => {
+    expect(scoreForGuess(0, 999_999, 80)).toBe(100);
+    expect(scoreForGuess(0, -5_000, 80)).toBe(40);
+    expect(scoreForGuess(0, 1_000, 0)).toBe(100);
+  });
+
+  it("puntúa al dibujante con el promedio de los aciertos", () => {
+    expect(scoreForDrawer([])).toBe(0);
+    expect(scoreForDrawer([94])).toBe(94);
+    expect(scoreForDrawer([94, 72, 49])).toBe(72);
+    expect(scoreForDrawer([100, 100])).toBe(100);
+    expect(scoreForDrawer([100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100])).toBe(100);
+  });
+
+  it("decide la partida por puntos y desempata por aciertos", () => {
+    expect(
+      matchWinners([
+        { playerId: "a", points: 300, correctGuesses: 2 },
+        { playerId: "b", points: 250, correctGuesses: 4 },
+      ]),
+    ).toEqual(["a"]);
+
+    expect(
+      matchWinners([
+        { playerId: "a", points: 300, correctGuesses: 2 },
+        { playerId: "b", points: 300, correctGuesses: 4 },
+        { playerId: "c", points: 200, correctGuesses: 5 },
+      ]),
+    ).toEqual(["b"]);
+
+    // Empate real: mismos puntos y mismos aciertos.
+    expect(
+      matchWinners([
+        { playerId: "a", points: 300, correctGuesses: 3 },
+        { playerId: "b", points: 300, correctGuesses: 3 },
+      ]),
+    ).toEqual(["a", "b"]);
+
+    expect(matchWinners([{ playerId: "a", points: 0, correctGuesses: 0 }])).toEqual([]);
   });
 
   it("rota dibujantes y calcula la ronda", () => {

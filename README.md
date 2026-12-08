@@ -68,8 +68,9 @@ autoridad sobre autoría, límites, secuencia y contenido difundido.
   la palabra; el dibujante y quien ya acertó solo chatean.
 - Pistas automáticas de hasta dos letras al 45 % y 75 % del turno, ejecutadas por alarmas del
   Durable Object.
-- Puntuación autoritativa del servidor: 100, 80, 60 y 40 puntos por orden de acierto; el dibujante
-  suma 100 si aciertan todos, 50 si acierta alguno y 0 si nadie acierta.
+- Puntuación autoritativa del servidor: base por orden (100/85/70/55) multiplicada por la rapidez
+  (0,4–1,0 según el tiempo restante); el dibujante recibe el promedio de los puntos de quienes
+  aciertan y 0 si nadie acierta. A igualdad de puntos gana quien tenga más aciertos.
 - Temporizador autoritativo: el servidor cierra el turno por tiempo aunque ningún cliente actúe.
 - Rotación de dibujante y resultados de turno de 6 s; al terminar todas las rondas se muestra el
   marcador final y el anfitrión puede iniciar una revancha.
@@ -177,8 +178,9 @@ npx.cmd wrangler dev --port 8787 --var SESSION_SIGNING_SECRET:dev-only-session-s
    la seleccione al agotarse los 15 s.
 4. Durante `DRAWING`, el dibujante dibuja y el resto escribe respuestas en el chat. Las pistas van
    apareciendo solas con el paso del tiempo.
-5. Comprueba que el primer acierto puntúa, que repetir la palabra no vuelve a puntuar y que el
-   dibujante no puede acertar su propia palabra.
+5. Comprueba que el primer acierto puntúa y muestra `+N` puntos en el chat, que repetir la palabra
+   no vuelve a puntuar, que quien adivina antes o más temprano obtiene más puntos y que el dibujante
+   no puede acertar su propia palabra.
 6. Espera al cierre del turno: aunque nadie actúe, el servidor pasa a `ROUND_RESULTS` y rota al
    siguiente dibujante.
 7. Al terminar todas las rondas verás el marcador final y el botón de revancha del anfitrión.
@@ -252,8 +254,8 @@ Fase 2 (preview, 2026-12-05):
 
 Fase 3 (local, 2026-12-06):
 
-- `npm.cmd test`: 73 pruebas unitarias, incluidas reglas de partida, puntuación, pistas, turnos y
-  protocolo.
+- `npm.cmd test`: 101 pruebas unitarias, incluidas reglas de partida, puntuación por orden y rapidez,
+  pistas, turnos y protocolo.
 - Integración con `wrangler dev`: 22 comprobaciones específicas de la partida, más 12 del lienzo y
   13 del lobby.
 - El servidor exige al menos dos jugadores conectados y solo el anfitrión inicia o reinicia.
@@ -320,6 +322,18 @@ Incidencia de presencia y reconexión (2026-12-07):
 - Las 98 pruebas unitarias pasan, incluidas las nuevas de presencia con varios sockets.
 - Worker desplegado en la versión `99635838-92e8-4820-b429-1c19c699e64b`; la suite de Fase 4 sigue
   superando 15/15 contra el preview y no se aplicó ninguna migración D1.
+
+Cambio de puntuación: orden y rapidez (local, 2026-12-08):
+
+- Los aciertos ya no dan una cantidad fija. El servidor calcula `base_orden × rapidez`: base
+  100/85/70/55 según el orden y factor entre 0,4 y 1,0 según el tiempo restante del turno.
+- El dibujante recibe el promedio de los puntos que obtuvieron los adivinadores ese turno (máximo
+  100) en lugar del 50/100 fijo.
+- A igualdad de puntos gana quien tenga más aciertos. El aviso del chat muestra los puntos obtenidos.
+- Resultados locales: primer acierto 100 y segundo acierto 79 en un turno de 60 s; dibujante con
+  dos aciertos, 90 puntos.
+- Verificación: 102 pruebas unitarias; suite de puntuación 7/7; Fase 4 15/15; presencia 8/8.
+- No requiere migración D1: la tabla `turn_guesses` del Durable Object se crea al abrirse.
 
 Limitaciones conocidas:
 

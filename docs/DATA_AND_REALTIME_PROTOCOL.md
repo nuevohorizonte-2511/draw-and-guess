@@ -771,9 +771,12 @@ Reglas de juego implementadas:
 - Pistas: se revelan como máximo dos letras (nunca todas) al 45 % y 75 %
   del turno, mediante alarmas del DO.
 - Respuestas: se normalizan (mayúsculas, tildes y espacios) en servidor.
-- Puntuación por acierto según orden: 100, 80, 60 y 40 puntos. El
-  dibujante suma 100 si aciertan todos los adivinadores, 50 si acierta
-  alguno y 0 si nadie acierta.
+- Puntuación por acierto: `base_orden × factor_tiempo`, redondeada. Base
+  100/85/70/55 según el orden (1.º a 4.º+); factor entre 0,4 (tiempo
+  agotado) y 1,0 (turno recién empezado) según el tiempo restante.
+- El dibujante suma el promedio de los puntos de quienes acertaron en ese
+  turno (máximo 100); 0 si nadie acierta. El servidor lo calcula con los
+  puntos que guardó en `turn_guesses`, nunca con datos del cliente.
 - Cada jugador puntúa una sola vez por turno; el dibujante no puede
   acertar su propia palabra.
 - `ROUND_RESULTS` dura 6 s y muestra la palabra y el resumen; después
@@ -781,8 +784,9 @@ Reglas de juego implementadas:
 - El cierre por tiempo lo ejecuta el servidor aunque ningún cliente
   actúe.
 - En modo equipos `teams` agrega la puntuación individual; `winnerIds`
-  sigue siendo individual y `winnerTeamIds` indica el equipo o equipos con
-  más puntos. `teams` es `[]` en modo individual.
+  sigue siendo individual (con desempate por número de aciertos) y
+  `winnerTeamIds` indica el equipo o equipos con más puntos. `teams` es
+  `[]` en modo individual.
 - El pool del turno combina el banco general con las palabras de sala según
   `customWordMode`; `categories` y `difficulty` filtran solo el banco
   general. Los duplicados se comparan tras normalizar.

@@ -105,6 +105,13 @@ el cierre 4004. Las 73 pruebas unitarias pasan; la integración con
 lobby. El bundle del cliente no incluye el banco de palabras y no se
 requiere migración D1.
 
+**Cambio de regla (2026-12-08):** la puntuación fija se sustituye por
+`base_orden × rapidez` en los aciertos (base 100/85/70/55; factor 0,4–1,0
+según el tiempo restante) y el dibujante recibe el promedio de los puntos
+de quienes aciertan. El desempate final pasa a decidirse por número de
+aciertos. Motivo: los empates eran frecuentes y adivinar en el último
+segundo valía igual que en el primero. Detalle en `PROJECT_SPEC.md` §6.10.1.
+
 Criterios de aceptación cubiertos: el secreto no llega a adivinadores
 (snapshot filtrado por rol); el servidor cierra el turno y selecciona
 palabra sin acción del cliente; cada jugador puntúa una sola vez; el

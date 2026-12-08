@@ -328,24 +328,75 @@ export function buildWordMask(word: string, revealedPositions: readonly number[]
   return mask;
 }
 
-/** Puntos del adivinador según el orden de acierto (0-based). */
-export function scoreForGuessOrder(order: number): number {
-  if (order <= 0) return 100;
-  if (order === 1) return 80;
-  if (order === 2) return 60;
-  return 40;
+/** Base por orden de acierto: primero, segundo, tercero y siguientes. */
+const GUESS_BASE_BY_ORDER = [100, 85, 70, 55] as const;
+
+/**
+ * Factor de rapidez: 0,4 al agotarse el tiempo y 1,0 justo al empezar.
+ * El suelo evita que un acierto tardío valga cero.
+ */
+const GUESS_MIN_SPEED_PERMILLE = 400;
+const GUESS_MAX_SPEED_PERMILLE = 1000;
+
+/**
+ * Puntos del adivinador: base por orden de acierto (0-based) multiplicada
+ * por la rapidez. Adivinar antes siempre suma más que adivinar después en
+ * el mismo instante, y el tiempo restante modula ambos casos.
+ */
+export function scoreForGuess(
+  order: number,
+  remainingMs: number,
+  turnSeconds: number,
+): number {
+  const base = GUESS_BASE_BY_ORDER[Math.min(Math.max(order, 0), 3)];
+  if (turnSeconds <= 0) return base;
+
+  const totalMs = turnSeconds * 1000;
+  const remaining = Math.min(Math.max(remainingMs, 0), totalMs);
+  // Factor de rapidez en milésimas enteras (400–1000) para evitar que la
+  // aritmética binaria convierta 85 × 0,7 en 59,4999… y redondee a 59.
+  const speedPermille =
+    GUESS_MIN_SPEED_PERMILLE +
+    Math.round(
+      ((GUESS_MAX_SPEED_PERMILLE - GUESS_MIN_SPEED_PERMILLE) * remaining) / totalMs,
+    );
+  return Math.round((base * speedPermille) / 1000);
 }
 
-/** Puntos del dibujante al cerrar el turno. */
-export function scoreForDrawer(correctCount: number, guesserCount: number): number {
-  if (correctCount <= 0) return 0;
-  return correctCount >= guesserCount ? 100 : 50;
+/**
+ * Puntos del dibujante al cerrar el turno: promedio de los puntos que
+ * obtuvieron los adivinadores. Así suma más cuantos más aciertan y cuanto
+ * más rápido lo hacen; sin aciertos no recibe nada.
+ */
+export function scoreForDrawer(guesserPoints: readonly number[]): number {
+  if (guesserPoints.length === 0) return 0;
+  const total = guesserPoints.reduce((sum, points) => sum + points, 0);
+  return Math.min(100, Math.round(total / guesserPoints.length));
 }
 
 /** Índice del dibujante dentro de la lista ordenada de participantes. */
 export function turnDrawerIndex(turn: number, playerCount: number): number {
   if (playerCount <= 0) return 0;
   return ((turn % playerCount) + playerCount) % playerCount;
+}
+
+/**
+ * Ganadores de la partida: la puntuación máxima decide y, a igualdad de
+ * puntos, gana quien tenga más aciertos. Sin puntos no hay ganadores.
+ */
+export function matchWinners(
+  players: readonly { playerId: string; points: number; correctGuesses: number }[],
+): string[] {
+  const best = players.reduce((max, player) => Math.max(max, player.points), 0);
+  if (best <= 0) return [];
+  const leaders = players.filter((player) => player.points === best);
+  const mostGuesses = leaders.reduce(
+    (max, player) => Math.max(max, player.correctGuesses),
+    0,
+  );
+  return leaders
+    .filter((player) => player.correctGuesses === mostGuesses)
+    .map((player) => player.playerId);
 }
 
 /** Número de ronda (1-based) para un turno global (0-based). */

@@ -18,11 +18,12 @@ import {
   buildWordMask,
   countWordLetters,
   interleaveTeams,
+  matchWinners,
   normalizeGuess,
   parseCustomWord,
   roundForTurn,
   scoreForDrawer,
-  scoreForGuessOrder,
+  scoreForGuess,
   turnDrawerIndex,
   type CustomWordMode,
   type DifficultyFilter,
@@ -347,6 +348,14 @@ export class GameRoom extends DurableObject<Env> {
       this.ensureColumn("game", "difficulty", "TEXT NOT NULL DEFAULT 'any'");
       this.ensureColumn("game", "custom_word_mode", "TEXT NOT NULL DEFAULT 'off'");
       this.ensureColumn("game_players", "team_id", "TEXT");
+      // Puntos otorgados por acierto en el turno actual. El promedio del
+      // dibujante se calcula con esta tabla y no con el orden global.
+      this.ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS turn_guesses (
+           player_id TEXT PRIMARY KEY,
+           points INTEGER NOT NULL
+         )`,
+      );
       this.ctx.storage.sql.exec(
         "INSERT INTO canvas_state (id, sequence) VALUES (1, 0) ON CONFLICT(id) DO NOTHING",
       );
@@ -896,6 +905,7 @@ export class GameRoom extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM game");
       this.ctx.storage.sql.exec("DELETE FROM game_players");
+      this.ctx.storage.sql.exec("DELETE FROM turn_guesses");
 
       for (const [position, participant] of orderedParticipants.entries()) {
         const teamId = settings.mode === "teams" ? (teamByPlayer[participant.player_id] ?? null) : null;
@@ -1265,7 +1275,8 @@ export class GameRoom extends DurableObject<Env> {
     // Acierto: el servidor calcula el orden y los puntos. Una sola vez
     // por jugador y turno, porque `correct` se actualiza de forma atómica.
     const order = correct.length;
-    const points = scoreForGuessOrder(order);
+    const remainingMs = Math.max(0, (game.phase_ends_at ?? Date.now()) - Date.now());
+    const points = scoreForGuess(order, remainingMs, game.turn_seconds);
 
     this.ctx.storage.transactionSync(() => {
       const current = this.readGame();
@@ -1285,13 +1296,20 @@ export class GameRoom extends DurableObject<Env> {
         points,
         playerId,
       );
+      // Guarda el cálculo del servidor para la puntuación del dibujante.
+      this.ctx.storage.sql.exec(
+        `INSERT INTO turn_guesses (player_id, points) VALUES (?, ?)
+         ON CONFLICT(player_id) DO UPDATE SET points = excluded.points`,
+        playerId,
+        points,
+      );
     });
 
     this.broadcastChat({
       id: crypto.randomUUID(),
       playerId,
       displayName: member.display_name,
-      text: `${member.display_name} ha acertado la palabra.`,
+      text: `${member.display_name} ha acertado la palabra y suma ${points} puntos.`,
       kind: "correct",
       at: Date.now(),
     });
@@ -1323,6 +1341,7 @@ export class GameRoom extends DurableObject<Env> {
         option.category,
         now + game.turn_seconds * 1000,
       );
+      this.ctx.storage.sql.exec("DELETE FROM turn_guesses");
       this.ctx.storage.sql.exec("UPDATE lobby SET status = 'DRAWING' WHERE id = 1");
     });
 
@@ -1339,8 +1358,8 @@ export class GameRoom extends DurableObject<Env> {
 
     const members = this.readMembers();
     const correct = parseStringArray(game.correct_json);
-    const guesserCount = Math.max(0, this.readGamePlayers().length - 1);
-    const drawerPoints = scoreForDrawer(correct.length, guesserCount);
+    const turnGuessPoints = this.readTurnGuessPoints();
+    const drawerPoints = scoreForDrawer(turnGuessPoints);
     const connected = connectedPlayerIds(this.socketPresence());
 
     const result = this.ctx.storage.transactionSync((): RoundResultView => {
@@ -1367,6 +1386,7 @@ export class GameRoom extends DurableObject<Env> {
         now + ROUND_RESULTS_MS,
         JSON.stringify(roundResult),
       );
+      this.ctx.storage.sql.exec("DELETE FROM turn_guesses");
       this.ctx.storage.sql.exec("UPDATE lobby SET status = 'ROUND_RESULTS' WHERE id = 1");
       return roundResult;
     });
@@ -1428,9 +1448,13 @@ export class GameRoom extends DurableObject<Env> {
     if (game === null) return;
 
     const players = this.readGamePlayers();
-    const best = players.reduce((max, player) => Math.max(max, player.points), 0);
-    const winnerIds =
-      best > 0 ? players.filter((player) => player.points === best).map((player) => player.player_id) : [];
+    const winnerIds = matchWinners(
+      players.map((player) => ({
+        playerId: player.player_id,
+        points: player.points,
+        correctGuesses: player.correct_guesses,
+      })),
+    );
 
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
@@ -1743,6 +1767,14 @@ export class GameRoom extends DurableObject<Env> {
          FROM game_players ORDER BY position ASC`,
       )
       .toArray();
+  }
+
+  /** Puntos que el servidor otorgó a cada acierto del turno actual. */
+  private readTurnGuessPoints(): number[] {
+    return this.ctx.storage.sql
+      .exec<{ points: number }>("SELECT points FROM turn_guesses")
+      .toArray()
+      .map((row) => row.points);
   }
 
   private readRoomWords(): RoomWordRow[] {

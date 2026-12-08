@@ -251,11 +251,48 @@ equipos suma los puntos individuales válidos al equipo
 correspondiente. - Los puntos del dibujante no deben duplicarse por cada
 acierto. - El servidor registra un resumen inmutable de la ronda.
 
-**Fase 3 implementada:** el servidor calcula los puntos (100/80/60/40 por
-orden de acierto; dibujante 100 si aciertan todos, 50 si acierta alguno,
-0 si nadie acierta), impide puntuar dos veces por turno y guarda el
-resumen efímero de ronda en el Durable Object. La persistencia en D1 y el
-ranking corresponden a la Fase 5.
+**Fase 3 implementada:** el servidor calcula los puntos, impide puntuar dos
+veces por turno y guarda el resumen efímero de ronda en el Durable Object.
+La persistencia en D1 y el ranking corresponden a la Fase 5.
+
+### 6.10.1 Puntuación por orden y rapidez (2026-12-08)
+
+La regla fija anterior hacía muy fáciles los empates y no distinguía entre
+adivinar en el primer segundo y en el último. Reglas actuales:
+
+-   **Adivinador:** `puntos = base_orden × factor_tiempo`.
+    -   `base_orden`: 1.º 100, 2.º 85, 3.º 70, 4.º y siguientes 55.
+    -   `factor_tiempo`: entre 0,4 (tiempo agotado) y 1,0 (turno recién
+        empezado), proporcional al tiempo restante del turno.
+    -   El redondeo se hace con enteros (milésimas) para evitar sesgos de
+        coma flotante.
+-   **Dibujante:** promedio de los puntos que obtuvieron los adivinadores
+    ese turno, redondeado y con máximo 100. No recibe puntos si nadie
+    acierta.
+-   **Desempate final:** a igualdad de puntos gana quien tenga más
+    aciertos; si persiste, es un empate real.
+-   El aviso de acierto en el chat muestra los puntos obtenidos.
+
+Ejemplos con turno de 80 s:
+
+  Situación                        Puntos
+  ------------------------------ ---------
+  Primer acierto a los 8 s               94
+
+  Segundo acierto a los 20 s             72
+
+  Tercer acierto a los 40 s              49
+
+  Primer acierto a los 72 s              46
+
+  Quinto acierto en el último segundo    22
+
+  Dibujante con aciertos 94-72-49        72
+
+**Implementado:** `scoreForGuess` y `scoreForDrawer` en `shared/game.ts`.
+El servidor guarda los puntos de cada acierto del turno en la tabla
+`turn_guesses` del Durable Object y los borra al empezar y al cerrar cada
+turno; nunca se aceptan puntos del cliente.
 
 ### 6.11 Modo equipos
 
