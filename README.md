@@ -4,16 +4,16 @@ Juego web privado multijugador de dibujo y adivinanza.
 
 ## Estado
 
-**Fases 0, 1, 2 y 3 verificadas en local y en el preview. Fase 4 verificada en local; pendiente de despliegue.**
-El repositorio contiene React + TypeScript + Vite, el Worker, Durable Objects con SQLite, D1, el
-lobby en tiempo real, un lienzo de práctica sincronizado, la partida individual por turnos y el modo
-equipos con categorías, dificultad y palabras personalizadas por sala.
+**Fases 0, 1, 2, 3 y 4 verificadas en local y en el preview.** El repositorio contiene React +
+TypeScript + Vite, el Worker, Durable Objects con SQLite, D1, el lobby en tiempo real, un lienzo de
+práctica sincronizado, la partida individual por turnos y el modo equipos con categorías, dificultad
+y palabras personalizadas por sala.
 
 - Fase 0: entorno y prueba de arquitectura — verificada, incluida la hibernación real del DO.
 - Fase 1: perfiles y salas privadas — desplegada y verificada en local y en el preview.
 - Fase 2: motor Canvas y WebSocket — desplegada y verificada en local y en el preview.
 - Fase 3: partida individual — desplegada y verificada en local y en el preview.
-- Fase 4: equipos y palabras personalizadas — verificada en local; pendiente de preview.
+- Fase 4: equipos y palabras personalizadas — desplegada y verificada en local y en el preview.
 
 Preview:
 
@@ -294,6 +294,15 @@ Fase 4 (local, 2026-12-07):
 - El bundle del cliente no contiene el banco de palabras ni las palabras de prueba.
 - No se requiere migración D1: los equipos y las palabras de sala usan SQLite del Durable Object.
 
+Fase 4 (preview, 2026-12-07):
+
+- Worker desplegado en la versión `a665df13-12dd-4937-b418-a2733fbce832`.
+- La suite de Fase 4 supera 15/15 comprobaciones contra el preview: palabras de sala, privacidad,
+  duplicados, equipos automáticos y manuales, equipos vacíos, aislamiento por sala, validación de
+  configuración, pool mínimo y puntuación de equipo.
+- El bundle desplegado no contiene el banco de palabras ni las palabras de prueba.
+- No se aplicó ninguna migración D1: los Durable Objects existentes migran sus columnas al abrirse.
+
 Limitaciones conocidas:
 
 - La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.
@@ -354,8 +363,8 @@ La Fase 1 está publicada con la migración `0002` aplicada en la D1 remota y el
 `SESSION_SIGNING_SECRET` configurado. El secreto obsoleto `POC_ACCESS_KEY` fue eliminado. Las
 Fases 2, 3 y 4 no requieren migración D1: el lienzo, la partida, los equipos y las palabras de sala
 viven en SQLite del Durable Object. La Fase 3 se desplegó el 2026-12-06 en la versión
-`70bf244a-b44f-4b46-aa5f-5387025df49f`. La Fase 4 está verificada en local y pendiente de
-despliegue y verificación en el preview.
+`70bf244a-b44f-4b46-aa5f-5387025df49f`. La Fase 4 se desplegó el 2026-12-07 en la versión
+`a665df13-12dd-4937-b418-a2733fbce832` y quedó verificada en el preview.
 
 Para volver a desplegar cambios:
 

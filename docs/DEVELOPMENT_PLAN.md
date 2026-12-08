@@ -152,6 +152,11 @@ sala no se comparten entre salas ni se filtran a adivinadores; los
 duplicados normalizados se rechazan; modo, categorías, dificultad y uso de
 palabras de sala se validan en el borde del servidor.
 
+**Verificación en preview (2026-12-07):** desplegada en el Worker
+`a665df13-12dd-4937-b418-a2733fbce832`. La suite de Fase 4 supera 15/15
+comprobaciones contra el preview y el bundle desplegado no contiene el
+banco de palabras. No se aplicó ninguna migración D1.
+
 ### Fase 5 --- Perfiles, historial y ranking
 
 Entregables: - Persistencia de partidas. - Estadísticas. - Historial. -
