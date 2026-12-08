@@ -175,14 +175,20 @@ exclusión de los sockets en cierre; latido `ping`/`pong` con respuesta
 automática del runtime; reconexión automática con espera exponencial;
 ignorar eventos del socket anterior; y cancelación de la gracia al
 reconectar el anfitrión. Se añade `tests/unit/presence.test.ts` y una
-suite de integración de 8 comprobaciones (presencia mutua, latido,
-reconexión sin perder el rol, dibujo visible, varias pestañas y
-reconexión dentro de la gracia), más la transferencia tras 60 s.
+suite de integración de 9 comprobaciones (presencia mutua, latido JSON y
+`ping` crudo, reconexión sin perder el rol, dibujo visible, varias
+pestañas, reconexión dentro de la gracia y transferencia tras 60 s).
 
 Criterios de aceptación: reconectar antes de 60 s conserva el rol; el
 cierre de una pestaña antigua no marca desconectado al jugador; los
 trazos del dibujante llegan al resto tras reconectar; el anfitrión solo
 se transfiere al vencer la gracia y sin conexiones vivas.
+
+**Verificación en preview (2026-12-07):** desplegada en el Worker
+`99635838-92e8-4820-b429-1c19c699e64b`. La suite de presencia y
+reconexión supera 9/9 comprobaciones contra el preview, incluida la
+transferencia real del anfitrión tras la gracia de 60 s, y la suite de
+Fase 4 mantiene 15/15. No se aplicó ninguna migración D1.
 
 ### Fase 5 --- Perfiles, historial y ranking
 

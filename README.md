@@ -14,8 +14,8 @@ y palabras personalizadas por sala.
 - Fase 2: motor Canvas y WebSocket — desplegada y verificada en local y en el preview.
 - Fase 3: partida individual — desplegada y verificada en local y en el preview.
 - Fase 4: equipos y palabras personalizadas — desplegada y verificada en local y en el preview.
-- Incidencia post-Fase 4: presencia y reconexión corregidas el 2026-12-07 (latido, presencia por
-  sockets vivos, reconexión automática y conservación del anfitrión).
+- Incidencia post-Fase 4: presencia y reconexión corregidas el 2026-12-07 y verificadas en el preview
+  (latido, presencia por sockets vivos, reconexión automática y conservación del anfitrión).
 
 Preview:
 
@@ -308,16 +308,18 @@ Fase 4 (preview, 2026-12-07):
 - El bundle desplegado no contiene el banco de palabras ni las palabras de prueba.
 - No se aplicó ninguna migración D1: los Durable Objects existentes migran sus columnas al abrirse.
 
-Incidencia de presencia y reconexión (local, 2026-12-07):
+Incidencia de presencia y reconexión (2026-12-07):
 
 - Corregido que el anfitrión perdiera el rol al reconectar y que ambos jugadores aparecieran
   desconectados sin estarlo.
 - Causa: el cliente borraba la referencia al socket nuevo cuando llegaba el cierre del anterior, y
   la presencia dependía de eventos de cierre que podían no llegar (conexiones medio abiertas).
-- La suite de presencia y reconexión supera 8/8 comprobaciones en local: presencia mutua, latido
-  `ping`/`pong`, reconexión sin perder el rol, dibujo visible, varias pestañas, cierre del socket
-  anterior y reconexión dentro de la gracia. La transferencia tras 60 s también se verificó.
+- La suite de presencia y reconexión supera 9/9 comprobaciones en local y en el preview: presencia
+  mutua, latido `ping`/`pong`, reconexión sin perder el rol, dibujo visible, varias pestañas, cierre
+  del socket anterior, reconexión dentro de la gracia y transferencia tras 60 s.
 - Las 98 pruebas unitarias pasan, incluidas las nuevas de presencia con varios sockets.
+- Worker desplegado en la versión `99635838-92e8-4820-b429-1c19c699e64b`; la suite de Fase 4 sigue
+  superando 15/15 contra el preview y no se aplicó ninguna migración D1.
 
 Limitaciones conocidas:
 
