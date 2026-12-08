@@ -18,10 +18,13 @@ import {
 } from "./canvas";
 import {
   CHAT_MAX_LENGTH,
+  CUSTOM_WORDS_MAX_PER_MESSAGE,
+  parseCustomWord,
   parseGameSettings,
   type GamePhase,
   type GameSettings,
   type GameView,
+  type TeamId,
 } from "./game";
 
 export const ROOM_PROTOCOL_VERSION = 1;
@@ -52,6 +55,12 @@ export interface RoomPlayerView {
   avatarId: string;
   isHost: boolean;
   connected: boolean;
+  teamId: TeamId | null;
+}
+
+export interface RoomCustomWordView {
+  id: number;
+  word: string;
 }
 
 export type RoomErrorCode =
@@ -69,13 +78,21 @@ export type RoomErrorCode =
   | "NOT_FOUND"
   | "BAD_STATE"
   | "NOT_ENOUGH_PLAYERS"
-  | "ROOM_IN_PROGRESS";
+  | "ROOM_IN_PROGRESS"
+  | "TEAMS_REQUIRED"
+  | "WORD_POOL_TOO_SMALL"
+  | "DUPLICATE_WORD"
+  | "WORD_LIMIT_REACHED";
 
 export type RoomClientMessage =
   | { type: "PING"; version: 1 }
   | { type: "LEAVE_ROOM"; version: 1 }
   | { type: "HOST_KICK_PLAYER"; version: 1; requestId?: string; targetPlayerId: string }
   | { type: "HOST_START_MATCH"; version: 1; requestId?: string; settings: GameSettings }
+  | { type: "HOST_SET_TEAM"; version: 1; requestId?: string; targetPlayerId: string; teamId: TeamId | null }
+  | { type: "HOST_AUTO_ASSIGN_TEAMS"; version: 1; requestId?: string }
+  | { type: "CUSTOM_WORDS_ADD"; version: 1; requestId?: string; words: string[] }
+  | { type: "CUSTOM_WORDS_REMOVE"; version: 1; requestId?: string; wordId: number }
   | { type: "WORD_SELECT"; version: 1; requestId?: string; wordOptionId: string }
   | { type: "CHAT_MESSAGE"; version: 1; text: string }
   | { type: "DRAW_CLEAR"; version: 1; requestId?: string }
@@ -104,6 +121,8 @@ export type RoomServerMessage =
       drawerId: string | null;
       game: GameView | null;
       players: RoomPlayerView[];
+      /** Solo el anfitrión recibe las palabras de la sala mientras puede editarlas. */
+      customWords: RoomCustomWordView[];
       serverTime: number;
     }
   | { type: "PLAYER_JOINED"; version: 1; player: RoomPlayerView; players: RoomPlayerView[] }
@@ -211,8 +230,13 @@ export function parseRoomClientMessage(raw: string): RoomParseResult {
     };
   }
 
-  // Solo los mensajes de dibujo pueden superar el límite del lobby.
-  if (data.type !== "DRAW_STROKE" && byteLength > ROOM_MAX_LOBBY_MESSAGE_BYTES) {
+  // Solo los mensajes de dibujo y la importación de palabras pueden
+  // superar el límite del lobby; ambos tienen un tope absoluto de 8 KiB.
+  if (
+    data.type !== "DRAW_STROKE" &&
+    data.type !== "CUSTOM_WORDS_ADD" &&
+    byteLength > ROOM_MAX_LOBBY_MESSAGE_BYTES
+  ) {
     return {
       ok: false,
       code: "MESSAGE_TOO_LARGE",
@@ -280,6 +304,105 @@ export function parseRoomClientMessage(raw: string): RoomParseResult {
         type: "HOST_KICK_PLAYER",
         version: ROOM_PROTOCOL_VERSION,
         targetPlayerId,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+    };
+  }
+
+  if (data.type === "HOST_SET_TEAM") {
+    const targetPlayerId = data.targetPlayerId;
+    const teamId = data.teamId;
+    if (
+      typeof targetPlayerId !== "string" ||
+      targetPlayerId.length === 0 ||
+      targetPlayerId.length > ROOM_MAX_ID_LENGTH ||
+      !(teamId === null || teamId === "A" || teamId === "B")
+    ) {
+      return {
+        ok: false,
+        code: "BAD_MESSAGE",
+        message: "La asignación de equipo no es válida.",
+        requestId,
+      };
+    }
+    return {
+      ok: true,
+      message: {
+        type: "HOST_SET_TEAM",
+        version: ROOM_PROTOCOL_VERSION,
+        targetPlayerId,
+        teamId,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+    };
+  }
+
+  if (data.type === "HOST_AUTO_ASSIGN_TEAMS") {
+    return {
+      ok: true,
+      message: {
+        type: "HOST_AUTO_ASSIGN_TEAMS",
+        version: ROOM_PROTOCOL_VERSION,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+    };
+  }
+
+  if (data.type === "CUSTOM_WORDS_ADD") {
+    if (
+      !Array.isArray(data.words) ||
+      data.words.length === 0 ||
+      data.words.length > CUSTOM_WORDS_MAX_PER_MESSAGE
+    ) {
+      return {
+        ok: false,
+        code: "BAD_MESSAGE",
+        message: `Envía entre 1 y ${CUSTOM_WORDS_MAX_PER_MESSAGE} palabras.`,
+        requestId,
+      };
+    }
+
+    const words: string[] = [];
+    for (const item of data.words) {
+      const word = parseCustomWord(item);
+      if (word === null) {
+        return {
+          ok: false,
+          code: "BAD_MESSAGE",
+          message: "Cada palabra debe tener entre 2 y 40 letras y no contener HTML.",
+          requestId,
+        };
+      }
+      words.push(word);
+    }
+
+    return {
+      ok: true,
+      message: {
+        type: "CUSTOM_WORDS_ADD",
+        version: ROOM_PROTOCOL_VERSION,
+        words,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+    };
+  }
+
+  if (data.type === "CUSTOM_WORDS_REMOVE") {
+    const wordId = data.wordId;
+    if (typeof wordId !== "number" || !Number.isSafeInteger(wordId) || wordId <= 0) {
+      return {
+        ok: false,
+        code: "BAD_MESSAGE",
+        message: "La palabra indicada no es válida.",
+        requestId,
+      };
+    }
+    return {
+      ok: true,
+      message: {
+        type: "CUSTOM_WORDS_REMOVE",
+        version: ROOM_PROTOCOL_VERSION,
+        wordId,
         ...(requestId === undefined ? {} : { requestId }),
       },
     };

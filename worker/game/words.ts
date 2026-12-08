@@ -1,14 +1,26 @@
 /**
- * Banco de palabras de la Fase 3. Vive solo en el Worker: nunca se
+ * Banco de palabras de las Fases 3 y 4. Vive solo en el Worker: nunca se
  * incluye en el bundle del cliente para no filtrar las respuestas.
  */
+
+import {
+  difficultyForWord,
+  type WordCategory,
+  type WordDifficulty,
+} from "../../shared/game";
 
 export interface WordEntry {
   word: string;
   category: string;
+  difficulty: WordDifficulty;
 }
 
-export const WORD_BANK: readonly WordEntry[] = [
+interface RawWordEntry {
+  word: string;
+  category: WordCategory;
+}
+
+const WORD_ENTRIES: readonly RawWordEntry[] = [
   // Animales
   { word: "jirafa", category: "Animales" },
   { word: "tortuga", category: "Animales" },
@@ -101,3 +113,8 @@ export const WORD_BANK: readonly WordEntry[] = [
   { word: "vampiro", category: "Fantasía" },
   { word: "hada", category: "Fantasía" },
 ];
+
+export const WORD_BANK: readonly WordEntry[] = WORD_ENTRIES.map((entry) => ({
+  ...entry,
+  difficulty: difficultyForWord(entry.word),
+}));

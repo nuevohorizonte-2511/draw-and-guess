@@ -12,7 +12,7 @@ import {
   type ChatEventView,
   type RoomServerMessage,
 } from "../../shared/room-protocol";
-import type { GameSettings } from "../../shared/game";
+import { TEAM_NAMES, type GameSettings, type TeamId } from "../../shared/game";
 import { Avatar } from "../components/Avatar";
 import { DrawingCanvas } from "../features/canvas/DrawingCanvas";
 import { GamePanel } from "../features/game/GamePanel";
@@ -314,6 +314,58 @@ export function LobbyPage({ code }: { code: string }) {
     );
   }, []);
 
+  const setTeam = useCallback((targetPlayerId: string, teamId: TeamId | null) => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        type: "HOST_SET_TEAM",
+        version: ROOM_PROTOCOL_VERSION,
+        targetPlayerId,
+        teamId,
+        requestId: crypto.randomUUID(),
+      }),
+    );
+  }, []);
+
+  const autoAssignTeams = useCallback(() => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        type: "HOST_AUTO_ASSIGN_TEAMS",
+        version: ROOM_PROTOCOL_VERSION,
+        requestId: crypto.randomUUID(),
+      }),
+    );
+  }, []);
+
+  const addCustomWords = useCallback((words: string[]) => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        type: "CUSTOM_WORDS_ADD",
+        version: ROOM_PROTOCOL_VERSION,
+        words,
+        requestId: crypto.randomUUID(),
+      }),
+    );
+  }, []);
+
+  const removeCustomWord = useCallback((wordId: number) => {
+    const socket = socketRef.current;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        type: "CUSTOM_WORDS_REMOVE",
+        version: ROOM_PROTOCOL_VERSION,
+        wordId,
+        requestId: crypto.randomUUID(),
+      }),
+    );
+  }, []);
+
   const sendChat = useCallback((text: string) => {
     const socket = socketRef.current;
     if (socket === null || socket.readyState !== WebSocket.OPEN) return;
@@ -453,9 +505,14 @@ export function LobbyPage({ code }: { code: string }) {
             connected={connection === "abierto"}
             messages={messages}
             serverOffset={serverOffset}
+            customWords={snapshot?.customWords ?? []}
             onStart={startMatch}
             onSelectWord={selectWord}
             onChat={sendChat}
+            onSetTeam={setTeam}
+            onAutoAssignTeams={autoAssignTeams}
+            onAddCustomWords={addCustomWords}
+            onRemoveCustomWord={removeCustomWord}
           />
 
           <section className="panel" aria-labelledby="canvas-title">
@@ -521,6 +578,7 @@ export function LobbyPage({ code }: { code: string }) {
                       </p>
                       <p className="player-card__meta">
                         {player.isHost ? "👑 Anfitrión" : "Jugador"}
+                        {player.teamId === null ? "" : ` · ${TEAM_NAMES[player.teamId]}`}
                         {player.connected ? "" : " · desconectado"}
                       </p>
                     </div>

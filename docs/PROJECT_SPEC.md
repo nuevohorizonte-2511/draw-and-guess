@@ -151,15 +151,16 @@ menos de 8 para pruebas privadas.
 
 ### 6.5 Configuración de partida
 
-Valores iniciales sugeridos, ajustables en lobby: - Rondas: 3, 5 o 7. -
-Tiempo por turno: 60, 80 o 100 segundos. - Opciones de palabra: 3. -
-Dificultad: fácil, normal o difícil. - Modo: individual o equipos. -
-Equipos: dos equipos equilibrados. - Categorías: selección múltiple. -
-Palabras personalizadas: activadas o desactivadas. - Proporción de
-palabras personalizadas: configurable entre 0 % y 100 %.
+Valores implementados en el lobby (validados por el servidor): - Rondas:
+1, 3, 5 o 7. - Tiempo por turno: 30, 60, 80 o 100 segundos. - Opciones de
+palabra: 3. - Dificultad: cualquiera, fácil, normal o difícil. - Modo:
+individual o equipos. - Equipos: dos equipos equilibrados. - Categorías:
+selección múltiple sobre el banco general. - Palabras personalizadas:
+desactivadas, solo palabras de sala o mezcladas con el banco general.
 
-El servidor debe validar todos los valores permitidos. No confiar en los
-valores enviados por el navegador.
+El servidor valida todos los valores permitidos. No confiar en los valores
+enviados por el navegador. Los clientes antiguos que omitan los campos
+nuevos reciben los valores por defecto; un `null` explícito se rechaza.
 
 ### 6.6 Selección de palabra
 
@@ -269,6 +270,15 @@ La regla exacta de rotación debe garantizar oportunidades comparables
 para ambos equipos. Se documentará y probará antes de considerarla
 definitiva.
 
+**Fase 4 implementada:** el anfitrión asigna equipos manualmente o usa el
+reparto automático, que alterna y equilibra. Al iniciar, el servidor
+conserva los equipos manuales, completa los huecos en el equipo con menos
+jugadores y exige al menos un participante conectado por equipo; si no,
+responde `TEAMS_REQUIRED`. Los participantes se intercalan por equipo para
+alternar dibujantes. El marcador individual no cambia; `GameView.teams`
+agrega puntos y `winnerTeamIds` identifica al equipo ganador. La
+configuración de equipos solo se edita en `WAITING` o `MATCH_RESULTS`.
+
 ### 6.12 Palabras personalizadas
 
 El anfitrión puede: - Añadir una palabra. - Pegar una lista separada por
@@ -281,6 +291,19 @@ de palabras por sala. - Rechazar contenido ofensivo o datos personales
 evidentes mediante controles básicos y reportes. - No aceptar HTML ni
 ejecutar contenido introducido por usuarios. - Las palabras de la sala
 no se comparten con otras salas.
+
+**Fase 4 implementada:** las palabras se guardan en SQLite del Durable
+Object, en la tabla `room_words`, aisladas por sala. El anfitrión las
+añade una a una o importa un texto separado por líneas o comas; el cliente
+las envía como `CUSTOM_WORDS_ADD` (máximo 50 por mensaje) y el servidor
+normaliza antes de rechazar duplicados con `DUPLICATE_WORD`. Se admiten
+entre 2 y 40 letras, tildes, eñes, apóstrofos y guiones; se rechazan HTML,
+dígitos y caracteres de control. El límite es de 100 palabras por sala
+(`WORD_LIMIT_REACHED`). Solo el anfitrión recibe `customWords` mientras la
+sala está en `WAITING` o `MATCH_RESULTS`; los invitados y los clientes
+durante la partida no reciben el banco de sala. Los modos son `off`,
+`only` y `mixed`. Los filtros de categoría y dificultad se aplican al banco
+general; las palabras de sala se usan según su modo.
 
 ### 6.13 Fin de ronda y partida
 

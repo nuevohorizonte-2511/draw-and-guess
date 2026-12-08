@@ -4,16 +4,16 @@ Juego web privado multijugador de dibujo y adivinanza.
 
 ## Estado
 
-**Fases 0, 1, 2 y 3 verificadas en local y en el preview.** El repositorio contiene React +
-TypeScript + Vite, el Worker, Durable Objects con SQLite, D1, el lobby en tiempo real, un lienzo de
-práctica sincronizado y la partida individual por turnos con palabras, pistas, respuestas y
-puntuación.
+**Fases 0, 1, 2 y 3 verificadas en local y en el preview. Fase 4 verificada en local; pendiente de despliegue.**
+El repositorio contiene React + TypeScript + Vite, el Worker, Durable Objects con SQLite, D1, el
+lobby en tiempo real, un lienzo de práctica sincronizado, la partida individual por turnos y el modo
+equipos con categorías, dificultad y palabras personalizadas por sala.
 
 - Fase 0: entorno y prueba de arquitectura — verificada, incluida la hibernación real del DO.
 - Fase 1: perfiles y salas privadas — desplegada y verificada en local y en el preview.
 - Fase 2: motor Canvas y WebSocket — desplegada y verificada en local y en el preview.
 - Fase 3: partida individual — desplegada y verificada en local y en el preview.
-- Fase 4: equipos — siguiente.
+- Fase 4: equipos y palabras personalizadas — verificada en local; pendiente de preview.
 
 Preview:
 
@@ -74,6 +74,30 @@ autoridad sobre autoría, límites, secuencia y contenido difundido.
 
 El servidor es la autoridad de turnos, temporizadores, palabra secreta, aciertos y puntuaciones.
 El cliente nunca envía `isCorrect`, puntuaciones ni un `playerId` fiable.
+
+## Qué incluye la Fase 4
+
+- Modo individual o por equipos, seleccionable al iniciar y al pedir revancha.
+- Dos equipos (`A` y `B`) con asignación manual del anfitrión o reparto automático equilibrado.
+- El reparto automático alterna equipos y completa huecos; al iniciar se exige al menos un jugador
+  conectado por equipo (`TEAMS_REQUIRED`).
+- Los participantes se intercalan por equipo al fijar el orden de turnos, para alternar dibujantes.
+- Marcador de equipos agregado a partir de la puntuación individual; se muestran clasificación
+  individual y de equipos, y `winnerTeamIds` identifica al equipo ganador.
+- Banco de palabras con categorías y dificultad (`easy`, `medium`, `hard`) derivada de la longitud.
+- Filtros de categoría y dificultad validados en servidor; el pool del turno exige al menos tres
+  opciones (`WORD_POOL_TOO_SMALL`).
+- Palabras personalizadas por sala: añadir una a una o importar texto separado por líneas o comas.
+- Las palabras de sala viven en SQLite del Durable Object, aisladas por sala, y solo las ve el
+  anfitrión mientras la sala está en `WAITING` o `MATCH_RESULTS`.
+- Duplicados normalizados rechazados (`DUPLICATE_WORD`); máximo 50 palabras por mensaje y 100 por
+  sala (`WORD_LIMIT_REACHED`).
+- Modos de palabras de sala: `off` (solo banco general), `only` (solo palabras de sala) y `mixed`
+  (banco filtrado más palabras de sala).
+
+El servidor sigue siendo la autoridad de equipos, configuración, pool de palabras, aciertos y
+puntuación. Ningún cliente recibe la palabra secreta ni el banco de palabras de la sala durante la
+partida.
 
 ## Requisitos
 
@@ -156,6 +180,23 @@ npx.cmd wrangler dev --port 8787 --var SESSION_SIGNING_SECRET:dev-only-session-s
 8. Abre una sesión ajena con el código en plena partida: `/api/rooms/:code` devuelve
    `canJoin: false` y el WebSocket rechaza la entrada con `ROOM_IN_PROGRESS` y el cierre 4004.
 
+## Probar la Fase 4 en local
+
+1. Crea una sala con al menos tres jugadores conectados.
+2. En la configuración de partida, elige **Partida por equipos** y usa **Reparto automático** o
+   asigna cada jugador a un equipo con el selector.
+3. Comprueba que el botón de inicio se bloquea si un equipo queda sin jugadores conectados.
+4. Marca una o varias categorías y elige una dificultad; el servidor rechazará configuraciones no
+   válidas y pools con menos de tres palabras.
+5. En **Palabras personalizadas**, añade palabras sueltas o pega una lista separada por líneas o
+   comas. Comprueba que las tildes se conservan, que los duplicados normalizados se rechazan y que
+   solo el anfitrión ve la lista.
+6. Elige el uso de palabras de sala: desactivadas, solo de sala o mezcladas. Con **solo de sala**
+   necesitas al menos tres palabras.
+7. Inicia la partida y comprueba que el marcador muestra los dos equipos y que los puntos
+   individuales se suman al equipo correcto.
+8. Abre otra sala: sus palabras personalizadas deben estar vacías y no compartirse con la primera.
+
 ## Resultados verificados
 
 Fase 0:
@@ -235,6 +276,24 @@ Fase 3 (preview, 2026-12-06):
 - El bundle desplegado no contiene el banco de palabras.
 - No se aplicó ninguna migración D1.
 
+Fase 4 (local, 2026-12-07):
+
+- `npm.cmd test`: 92 pruebas unitarias, incluidas configuración, dificultad, equipos, palabras de
+  sala, pool de palabras y validación del protocolo.
+- Integración con `wrangler dev`: 15 comprobaciones nuevas, además de las suites anteriores.
+- El anfitrión añade e importa palabras normalizadas; los invitados y los clientes durante la
+  partida nunca reciben `customWords`.
+- Los duplicados normalizados, el HTML y las palabras fuera de rango se rechazan en servidor.
+- El reparto automático equilibra los equipos; la asignación manual funciona; el servidor impide
+  iniciar con un equipo vacío con `TEAMS_REQUIRED`.
+- Las palabras están aisladas por sala y la misma palabra puede existir en dos salas distintas.
+- La configuración inválida se rechaza con `BAD_MESSAGE`; un pool insuficiente con
+  `WORD_POOL_TOO_SMALL`.
+- La puntuación individual se agrega al equipo correcto y el marcador de equipos coincide con la
+  suma individual.
+- El bundle del cliente no contiene el banco de palabras ni las palabras de prueba.
+- No se requiere migración D1: los equipos y las palabras de sala usan SQLite del Durable Object.
+
 Limitaciones conocidas:
 
 - La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.
@@ -244,7 +303,12 @@ Limitaciones conocidas:
   Object y se borra al limpiar, al cerrar la sala o al empezar un turno.
 - Los resultados de partida son efímeros en el Durable Object; la persistencia en D1 y las
   estadísticas pertenecen a la Fase 5.
-- Las salas son solo individuales; los equipos pertenecen a la Fase 4.
+- El reparto automático equilibra por número de jugadores, no por habilidad.
+- Las palabras de sala se validan con comprobaciones básicas (longitud, duplicados, HTML, dígitos y
+  caracteres de control); no hay moderación semántica ni lista de términos ofensivos.
+- Las palabras personalizadas solo las ve el anfitrión mientras puede editarlas; no se muestran a
+  los invitados ni se conservan fuera de la sala.
+- La dificultad se deriva de la longitud de la palabra y no de una clasificación manual.
 - En `wrangler dev` el FIN de un cierre iniciado por el servidor puede demorarse; por eso el
   rechazo envía además un `ERROR` estable antes del cierre.
 
@@ -288,8 +352,10 @@ estaba ocupado, por eso el nombre del Worker lleva sufijo.
 
 La Fase 1 está publicada con la migración `0002` aplicada en la D1 remota y el secreto
 `SESSION_SIGNING_SECRET` configurado. El secreto obsoleto `POC_ACCESS_KEY` fue eliminado. Las
-Fases 2 y 3 no requieren migración D1: el lienzo y la partida viven en SQLite del Durable Object.
-La Fase 3 se desplegó el 2026-12-06 en la versión `70bf244a-b44f-4b46-aa5f-5387025df49f`.
+Fases 2, 3 y 4 no requieren migración D1: el lienzo, la partida, los equipos y las palabras de sala
+viven en SQLite del Durable Object. La Fase 3 se desplegó el 2026-12-06 en la versión
+`70bf244a-b44f-4b46-aa5f-5387025df49f`. La Fase 4 está verificada en local y pendiente de
+despliegue y verificación en el preview.
 
 Para volver a desplegar cambios:
 

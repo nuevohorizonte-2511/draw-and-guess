@@ -8,21 +8,32 @@ import {
 } from "../../shared/canvas";
 import {
   CHAT_MAX_LENGTH,
+  CUSTOM_WORDS_MAX,
   ROUND_RESULTS_MS,
+  TEAM_IDS,
+  TEAM_NAMES,
   WORD_OPTIONS_COUNT,
   WORD_SELECTION_MS,
+  autoAssignTeams as assignTeamsBalanced,
   buildWordMask,
   countWordLetters,
+  interleaveTeams,
   normalizeGuess,
+  parseCustomWord,
   roundForTurn,
   scoreForDrawer,
   scoreForGuessOrder,
   turnDrawerIndex,
+  type CustomWordMode,
+  type DifficultyFilter,
+  type GameMode,
   type GamePhase,
   type GameScoreView,
   type GameSettings,
   type GameView,
   type RoundResultView,
+  type TeamId,
+  type TeamScoreView,
   type WordOptionView,
 } from "../../shared/game";
 import {
@@ -32,12 +43,14 @@ import {
   ROOM_PROTOCOL_VERSION,
   type ChatEventKind,
   type ChatEventView,
+  type RoomCustomWordView,
   type RoomErrorCode,
   type RoomPlayerView,
   type RoomServerMessage,
   type RoomStatus,
 } from "../../shared/room-protocol";
 import {
+  buildWordPool,
   hintDeadlines,
   hintsForElapsed,
   pickWordOptions,
@@ -74,16 +87,21 @@ interface MemberRow extends Record<string, SqlStorageValue> {
   joined_at: number;
   connected: number;
   last_seen_at: number;
+  team_id: TeamId | null;
 }
 
 interface GameRow extends Record<string, SqlStorageValue> {
   id: number;
   phase: GamePhase;
+  mode: GameMode;
   round: number;
   total_turns: number;
   rounds: number;
   turn: number;
   turn_seconds: number;
+  categories_json: string;
+  difficulty: DifficultyFilter;
+  custom_word_mode: CustomWordMode;
   drawer_id: string;
   word: string;
   category: string;
@@ -101,6 +119,14 @@ interface GamePlayerRow extends Record<string, SqlStorageValue> {
   position: number;
   points: number;
   correct_guesses: number;
+  team_id: TeamId | null;
+}
+
+interface RoomWordRow extends Record<string, SqlStorageValue> {
+  id: number;
+  word: string;
+  normalized: string;
+  created_at: number;
 }
 
 interface ConnectionAttachment {
@@ -235,7 +261,8 @@ export class GameRoom extends DurableObject<Env> {
            avatar_id TEXT NOT NULL,
            joined_at INTEGER NOT NULL,
            connected INTEGER NOT NULL DEFAULT 0,
-           last_seen_at INTEGER NOT NULL
+           last_seen_at INTEGER NOT NULL,
+           team_id TEXT
          )`,
       );
       this.ctx.storage.sql.exec(
@@ -258,11 +285,15 @@ export class GameRoom extends DurableObject<Env> {
         `CREATE TABLE IF NOT EXISTS game (
            id INTEGER PRIMARY KEY CHECK (id = 1),
            phase TEXT NOT NULL,
+           mode TEXT NOT NULL DEFAULT 'individual',
            round INTEGER NOT NULL,
            total_turns INTEGER NOT NULL,
            rounds INTEGER NOT NULL,
            turn INTEGER NOT NULL,
            turn_seconds INTEGER NOT NULL,
+           categories_json TEXT NOT NULL DEFAULT '[]',
+           difficulty TEXT NOT NULL DEFAULT 'any',
+           custom_word_mode TEXT NOT NULL DEFAULT 'off',
            drawer_id TEXT NOT NULL,
            word TEXT NOT NULL,
            category TEXT NOT NULL,
@@ -280,9 +311,26 @@ export class GameRoom extends DurableObject<Env> {
            player_id TEXT PRIMARY KEY,
            position INTEGER NOT NULL,
            points INTEGER NOT NULL DEFAULT 0,
-           correct_guesses INTEGER NOT NULL DEFAULT 0
+           correct_guesses INTEGER NOT NULL DEFAULT 0,
+           team_id TEXT
          )`,
       );
+      this.ctx.storage.sql.exec(
+        `CREATE TABLE IF NOT EXISTS room_words (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           word TEXT NOT NULL,
+           normalized TEXT NOT NULL UNIQUE,
+           created_at INTEGER NOT NULL
+         )`,
+      );
+      // Los Durable Objects creados antes de la Fase 4 conservan sus
+      // tablas; se añaden las columnas nuevas sin perder estado.
+      this.ensureColumn("members", "team_id", "TEXT");
+      this.ensureColumn("game", "mode", "TEXT NOT NULL DEFAULT 'individual'");
+      this.ensureColumn("game", "categories_json", "TEXT NOT NULL DEFAULT '[]'");
+      this.ensureColumn("game", "difficulty", "TEXT NOT NULL DEFAULT 'any'");
+      this.ensureColumn("game", "custom_word_mode", "TEXT NOT NULL DEFAULT 'off'");
+      this.ensureColumn("game_players", "team_id", "TEXT");
       this.ctx.storage.sql.exec(
         "INSERT INTO canvas_state (id, sequence) VALUES (1, 0) ON CONFLICT(id) DO NOTHING",
       );
@@ -346,6 +394,23 @@ export class GameRoom extends DurableObject<Env> {
         return;
       case "HOST_START_MATCH":
         await this.startMatch(playerId, parsed.message.settings, parsed.message.requestId);
+        return;
+      case "HOST_SET_TEAM":
+        await this.setTeam(
+          playerId,
+          parsed.message.targetPlayerId,
+          parsed.message.teamId,
+          parsed.message.requestId,
+        );
+        return;
+      case "HOST_AUTO_ASSIGN_TEAMS":
+        await this.autoAssignTeams(playerId, parsed.message.requestId);
+        return;
+      case "CUSTOM_WORDS_ADD":
+        await this.addCustomWords(playerId, parsed.message.words, parsed.message.requestId);
+        return;
+      case "CUSTOM_WORDS_REMOVE":
+        await this.removeCustomWord(playerId, parsed.message.wordId, parsed.message.requestId);
         return;
       case "WORD_SELECT":
         await this.selectWord(playerId, parsed.message.wordOptionId, parsed.message.requestId);
@@ -481,6 +546,7 @@ export class GameRoom extends DurableObject<Env> {
     // si se reutiliza el identificador tras un cierre.
     this.ctx.storage.sql.exec("DELETE FROM game");
     this.ctx.storage.sql.exec("DELETE FROM game_players");
+    this.ctx.storage.sql.exec("DELETE FROM room_words");
     this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
     this.ctx.storage.sql.exec("UPDATE canvas_state SET sequence = 0 WHERE id = 1");
 
@@ -771,39 +837,76 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     const now = Date.now();
-    const options = pickWordOptions(WORD_BANK, WORD_OPTIONS_COUNT);
-    const firstDrawer = participants[0];
-    if (options.length < WORD_OPTIONS_COUNT || firstDrawer === undefined) {
+    const teamByPlayer = this.resolveTeams(participants, settings.mode);
+    if (teamByPlayer === null) {
       if (ws !== null) {
-        this.sendError(ws, "BAD_STATE", "No se pudo preparar la partida.", requestId);
+        this.sendError(
+          ws,
+          "TEAMS_REQUIRED",
+          "Cada equipo necesita al menos un jugador conectado para iniciar.",
+          requestId,
+        );
       }
       return;
     }
 
-    const totalTurns = settings.rounds * participants.length;
+    const orderedParticipants =
+      settings.mode === "teams"
+        ? interleaveTeams(participants, (member) => teamByPlayer[member.player_id] ?? null)
+        : participants;
+
+    const customWords = this.readRoomWords().map((row) => row.word);
+    const pool = buildWordPool(WORD_BANK, customWords, settings);
+    const options = pickWordOptions(pool, WORD_OPTIONS_COUNT);
+    const firstDrawer = orderedParticipants[0];
+    if (options.length < WORD_OPTIONS_COUNT || firstDrawer === undefined) {
+      if (ws !== null) {
+        this.sendError(
+          ws,
+          "WORD_POOL_TOO_SMALL",
+          "No hay suficientes palabras con los filtros elegidos. Añade palabras o amplía categorías y dificultad.",
+          requestId,
+        );
+      }
+      return;
+    }
+
+    const totalTurns = settings.rounds * orderedParticipants.length;
 
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM game");
       this.ctx.storage.sql.exec("DELETE FROM game_players");
 
-      for (const [position, participant] of participants.entries()) {
+      for (const [position, participant] of orderedParticipants.entries()) {
+        const teamId = settings.mode === "teams" ? (teamByPlayer[participant.player_id] ?? null) : null;
         this.ctx.storage.sql.exec(
-          `INSERT INTO game_players (player_id, position, points, correct_guesses)
-           VALUES (?, ?, 0, 0)`,
+          `INSERT INTO game_players (player_id, position, points, correct_guesses, team_id)
+           VALUES (?, ?, 0, 0, ?)`,
           participant.player_id,
           position,
+          teamId,
+        );
+        this.ctx.storage.sql.exec(
+          "UPDATE members SET team_id = ? WHERE player_id = ?",
+          teamId,
+          participant.player_id,
         );
       }
 
       this.ctx.storage.sql.exec(
         `INSERT INTO game
-           (id, phase, round, total_turns, rounds, turn, turn_seconds, drawer_id, word, category,
-            options_json, phase_ends_at, revealed_json, correct_json, round_result_json,
-            winner_ids_json, started_at)
-         VALUES (1, 'WORD_SELECTION', 1, ?, ?, 0, ?, ?, '', '', ?, ?, '[]', '[]', NULL, '[]', ?)`,
+           (id, phase, mode, round, total_turns, rounds, turn, turn_seconds, categories_json,
+            difficulty, custom_word_mode, drawer_id, word, category, options_json, phase_ends_at,
+            revealed_json, correct_json, round_result_json, winner_ids_json, started_at)
+         VALUES (1, 'WORD_SELECTION', ?, 1, ?, ?, 0, ?, ?, ?, ?, ?, '', '', ?, ?, '[]', '[]',
+                 NULL, '[]', ?)`,
+        settings.mode,
         totalTurns,
         settings.rounds,
         settings.turnSeconds,
+        JSON.stringify(settings.categories),
+        settings.difficulty,
+        settings.customWordMode,
         firstDrawer.player_id,
         JSON.stringify(options),
         now + WORD_SELECTION_MS,
@@ -816,6 +919,227 @@ export class GameRoom extends DurableObject<Env> {
     this.broadcastSnapshots();
     this.broadcastSystemChat("La partida ha comenzado.");
     await this.scheduleNextAlarm();
+  }
+
+  /** Equipos solo se editan antes de empezar o para preparar una revancha. */
+  private canEditSetup(status: RoomStatus): boolean {
+    return status === "WAITING" || status === "MATCH_RESULTS";
+  }
+
+  private async setTeam(
+    requesterId: string,
+    targetPlayerId: string,
+    teamId: TeamId | null,
+    requestId?: string,
+  ): Promise<void> {
+    const lobby = this.readLobby();
+    if (lobby === null) return;
+
+    const ws = this.socketFor(requesterId);
+    if (lobby.host_player_id !== requesterId) {
+      if (ws !== null) {
+        this.sendError(ws, "FORBIDDEN", "Solo el anfitrión asigna equipos.", requestId);
+      }
+      return;
+    }
+    if (!this.canEditSetup(lobby.status)) {
+      if (ws !== null) {
+        this.sendError(ws, "BAD_STATE", "No se pueden cambiar equipos durante la partida.", requestId);
+      }
+      return;
+    }
+
+    const target = this.readMembers().find((member) => member.player_id === targetPlayerId);
+    if (target === undefined) {
+      if (ws !== null) {
+        this.sendError(ws, "PLAYER_NOT_FOUND", "Ese jugador ya no está en la sala.", requestId);
+      }
+      return;
+    }
+
+    this.ctx.storage.sql.exec(
+      "UPDATE members SET team_id = ? WHERE player_id = ?",
+      teamId,
+      targetPlayerId,
+    );
+    this.broadcastSnapshots();
+  }
+
+  private async autoAssignTeams(requesterId: string, requestId?: string): Promise<void> {
+    const lobby = this.readLobby();
+    if (lobby === null) return;
+
+    const ws = this.socketFor(requesterId);
+    if (lobby.host_player_id !== requesterId) {
+      if (ws !== null) {
+        this.sendError(ws, "FORBIDDEN", "Solo el anfitrión asigna equipos.", requestId);
+      }
+      return;
+    }
+    if (!this.canEditSetup(lobby.status)) {
+      if (ws !== null) {
+        this.sendError(ws, "BAD_STATE", "No se pueden cambiar equipos durante la partida.", requestId);
+      }
+      return;
+    }
+
+    const members = this.readMembers();
+    const connected = members.filter((member) => member.connected === 1);
+    const assignment = assignTeamsBalanced(connected.map((member) => member.player_id));
+
+    this.ctx.storage.transactionSync(() => {
+      for (const member of members) {
+        const teamId = assignment[member.player_id] ?? null;
+        this.ctx.storage.sql.exec(
+          "UPDATE members SET team_id = ? WHERE player_id = ?",
+          teamId,
+          member.player_id,
+        );
+      }
+    });
+
+    this.broadcastSnapshots();
+  }
+
+  /**
+   * Reparte los participantes conectados conservando los equipos manuales
+   * y completa los huecos en el equipo con menos jugadores. Devuelve null
+   * si un equipo quedaría vacío.
+   */
+  private resolveTeams(
+    participants: readonly MemberRow[],
+    mode: GameMode,
+  ): Record<string, TeamId> | null {
+    const assignment: Record<string, TeamId> = {};
+    if (mode !== "teams") return assignment;
+
+    const counts: Record<TeamId, number> = { A: 0, B: 0 };
+    for (const participant of participants) {
+      if (participant.team_id === "A" || participant.team_id === "B") {
+        assignment[participant.player_id] = participant.team_id;
+        counts[participant.team_id] += 1;
+      }
+    }
+
+    for (const participant of participants) {
+      if (assignment[participant.player_id] !== undefined) continue;
+      const teamId: TeamId = counts.A <= counts.B ? "A" : "B";
+      assignment[participant.player_id] = teamId;
+      counts[teamId] += 1;
+    }
+
+    if (counts.A === 0 || counts.B === 0) return null;
+    return assignment;
+  }
+
+  private async addCustomWords(
+    requesterId: string,
+    words: readonly string[],
+    requestId?: string,
+  ): Promise<void> {
+    const lobby = this.readLobby();
+    if (lobby === null) return;
+
+    const ws = this.socketFor(requesterId);
+    if (lobby.host_player_id !== requesterId) {
+      if (ws !== null) {
+        this.sendError(ws, "FORBIDDEN", "Solo el anfitrión edita las palabras de la sala.", requestId);
+      }
+      return;
+    }
+    if (!this.canEditSetup(lobby.status)) {
+      if (ws !== null) {
+        this.sendError(ws, "BAD_STATE", "No se editan palabras durante la partida.", requestId);
+      }
+      return;
+    }
+
+    const existing = this.readRoomWords();
+    if (existing.length + words.length > CUSTOM_WORDS_MAX) {
+      if (ws !== null) {
+        this.sendError(
+          ws,
+          "WORD_LIMIT_REACHED",
+          `La sala admite como máximo ${CUSTOM_WORDS_MAX} palabras personalizadas.`,
+          requestId,
+        );
+      }
+      return;
+    }
+
+    const seen = new Set(existing.map((row) => row.normalized));
+    const batch: string[] = [];
+    for (const raw of words) {
+      const word = parseCustomWord(raw);
+      if (word === null) {
+        if (ws !== null) this.sendError(ws, "BAD_MESSAGE", "Hay una palabra no válida.", requestId);
+        return;
+      }
+      const key = normalizeGuess(word);
+      if (seen.has(key)) {
+        if (ws !== null) {
+          this.sendError(
+            ws,
+            "DUPLICATE_WORD",
+            "La lista contiene palabras duplicadas o ya añadidas.",
+            requestId,
+          );
+        }
+        return;
+      }
+      seen.add(key);
+      batch.push(word);
+    }
+
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      for (const word of batch) {
+        this.ctx.storage.sql.exec(
+          "INSERT INTO room_words (word, normalized, created_at) VALUES (?, ?, ?)",
+          word,
+          normalizeGuess(word),
+          now,
+        );
+      }
+    });
+
+    this.touchLobby();
+    this.broadcastSnapshots();
+  }
+
+  private async removeCustomWord(
+    requesterId: string,
+    wordId: number,
+    requestId?: string,
+  ): Promise<void> {
+    const lobby = this.readLobby();
+    if (lobby === null) return;
+
+    const ws = this.socketFor(requesterId);
+    if (lobby.host_player_id !== requesterId) {
+      if (ws !== null) {
+        this.sendError(ws, "FORBIDDEN", "Solo el anfitrión edita las palabras de la sala.", requestId);
+      }
+      return;
+    }
+    if (!this.canEditSetup(lobby.status)) {
+      if (ws !== null) {
+        this.sendError(ws, "BAD_STATE", "No se editan palabras durante la partida.", requestId);
+      }
+      return;
+    }
+
+    const word = this.readRoomWords().find((row) => row.id === wordId);
+    if (word === undefined) {
+      if (ws !== null) {
+        this.sendError(ws, "NOT_FOUND", "Esa palabra ya no está en la sala.", requestId);
+      }
+      return;
+    }
+
+    this.ctx.storage.sql.exec("DELETE FROM room_words WHERE id = ?", wordId);
+    this.touchLobby();
+    this.broadcastSnapshots();
   }
 
   private async selectWord(
@@ -1045,7 +1369,7 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     const drawer = players[turnDrawerIndex(nextTurn, players.length)];
-    const options = pickWordOptions(WORD_BANK, WORD_OPTIONS_COUNT);
+    const options = pickWordOptions(this.wordPoolForGame(game), WORD_OPTIONS_COUNT);
     if (drawer === undefined || options.length < WORD_OPTIONS_COUNT) {
       this.finishMatch(now);
       return;
@@ -1321,6 +1645,7 @@ export class GameRoom extends DurableObject<Env> {
     );
     this.ctx.storage.sql.exec("DELETE FROM game");
     this.ctx.storage.sql.exec("DELETE FROM game_players");
+    this.ctx.storage.sql.exec("DELETE FROM room_words");
     this.ctx.storage.sql.exec("DELETE FROM canvas_strokes");
 
     await this.env.DB.prepare("UPDATE rooms SET status = 'closed', closed_at = ? WHERE id = ?")
@@ -1338,6 +1663,14 @@ export class GameRoom extends DurableObject<Env> {
 
   // --- Persistencia y utilidades -----------------------------------------
 
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const columns = this.ctx.storage.sql
+      .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+      .toArray();
+    if (columns.some((item) => item.name === column)) return;
+    this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+
   private readLobby(): LobbyRow | null {
     const row = this.ctx.storage.sql
       .exec<LobbyRow>(
@@ -1352,7 +1685,7 @@ export class GameRoom extends DurableObject<Env> {
   private readMembers(): MemberRow[] {
     return this.ctx.storage.sql
       .exec<MemberRow>(
-        `SELECT player_id, display_name, avatar_id, joined_at, connected, last_seen_at
+        `SELECT player_id, display_name, avatar_id, joined_at, connected, last_seen_at, team_id
          FROM members ORDER BY joined_at ASC`,
       )
       .toArray();
@@ -1361,9 +1694,10 @@ export class GameRoom extends DurableObject<Env> {
   private readGame(): GameRow | null {
     const row = this.ctx.storage.sql
       .exec<GameRow>(
-        `SELECT id, phase, round, total_turns, rounds, turn, turn_seconds, drawer_id, word,
-                category, options_json, phase_ends_at, revealed_json, correct_json,
-                round_result_json, winner_ids_json, started_at
+        `SELECT id, phase, mode, round, total_turns, rounds, turn, turn_seconds, categories_json,
+                difficulty, custom_word_mode, drawer_id, word, category, options_json,
+                phase_ends_at, revealed_json, correct_json, round_result_json, winner_ids_json,
+                started_at
          FROM game WHERE id = 1`,
       )
       .toArray()[0];
@@ -1373,10 +1707,39 @@ export class GameRoom extends DurableObject<Env> {
   private readGamePlayers(): GamePlayerRow[] {
     return this.ctx.storage.sql
       .exec<GamePlayerRow>(
-        `SELECT player_id, position, points, correct_guesses
+        `SELECT player_id, position, points, correct_guesses, team_id
          FROM game_players ORDER BY position ASC`,
       )
       .toArray();
+  }
+
+  private readRoomWords(): RoomWordRow[] {
+    return this.ctx.storage.sql
+      .exec<RoomWordRow>(
+        `SELECT id, word, normalized, created_at FROM room_words ORDER BY created_at ASC, id ASC`,
+      )
+      .toArray();
+  }
+
+  private customWordViews(lobby: LobbyRow, playerId: string): RoomCustomWordView[] {
+    if (lobby.host_player_id !== playerId || !this.canEditSetup(lobby.status)) return [];
+    return this.readRoomWords().map((row) => ({ id: row.id, word: row.word }));
+  }
+
+  private settingsFromGame(game: GameRow): GameSettings {
+    return {
+      rounds: game.rounds,
+      turnSeconds: game.turn_seconds,
+      mode: game.mode,
+      categories: parseStringArray(game.categories_json),
+      difficulty: game.difficulty,
+      customWordMode: game.custom_word_mode,
+    };
+  }
+
+  private wordPoolForGame(game: GameRow): ReturnType<typeof buildWordPool> {
+    const customWords = this.readRoomWords().map((row) => row.word);
+    return buildWordPool(WORD_BANK, customWords, this.settingsFromGame(game));
   }
 
   private readCanvasSequence(): number {
@@ -1558,6 +1921,8 @@ export class GameRoom extends DurableObject<Env> {
       avatarId: member.avatar_id,
       isHost: member.player_id === lobby.host_player_id,
       connected: member.connected === 1,
+      teamId:
+        member.team_id === "A" || member.team_id === "B" ? member.team_id : null,
     };
   }
 
@@ -1579,8 +1944,33 @@ export class GameRoom extends DurableObject<Env> {
         points: player.points,
         correctGuesses: player.correct_guesses,
         connected: member?.connected === 1,
+        teamId: player.team_id === "A" || player.team_id === "B" ? player.team_id : null,
       };
     });
+  }
+
+  private toTeamScores(gamePlayers: GamePlayerRow[]): TeamScoreView[] {
+    const teams = TEAM_IDS.map((id) => ({
+      id,
+      name: TEAM_NAMES[id],
+      points: 0,
+      playerIds: [] as string[],
+    }));
+
+    for (const player of gamePlayers) {
+      if (player.team_id !== "A" && player.team_id !== "B") continue;
+      const team = teams.find((item) => item.id === player.team_id);
+      if (team === undefined) continue;
+      team.points += player.points;
+      team.playerIds.push(player.player_id);
+    }
+
+    return teams.filter((team) => team.playerIds.length > 0);
+  }
+
+  private winningTeamIds(teams: TeamScoreView[]): TeamId[] {
+    const best = teams.reduce((max, team) => Math.max(max, team.points), 0);
+    return best > 0 ? teams.filter((team) => team.points === best).map((team) => team.id) : [];
   }
 
   private displayNameOf(playerId: string): string {
@@ -1603,9 +1993,13 @@ export class GameRoom extends DurableObject<Env> {
       id: option.id,
       label: option.label,
     }));
+    const scores = this.toGameScores(gamePlayers, members);
+    const teams = game.mode === "teams" ? this.toTeamScores(gamePlayers) : [];
 
     return {
       phase: game.phase,
+      mode: game.mode,
+      settings: this.settingsFromGame(game),
       round: game.round,
       totalRounds: game.rounds,
       turn: game.turn,
@@ -1618,7 +2012,8 @@ export class GameRoom extends DurableObject<Env> {
       wordMask: revealWord ? word : word.length === 0 ? "" : buildWordMask(word, revealed),
       revealedPositions: revealed,
       correctPlayerIds,
-      scores: this.toGameScores(gamePlayers, members),
+      scores,
+      teams,
       youAreDrawer: isDrawer,
       matchStartedAt: game.started_at,
       word: revealWord ? word : null,
@@ -1628,6 +2023,8 @@ export class GameRoom extends DurableObject<Env> {
           ? parseRoundResult(game.round_result_json)
           : null,
       winnerIds: game.phase === "MATCH_RESULTS" ? parseStringArray(game.winner_ids_json) : [],
+      winnerTeamIds:
+        game.phase === "MATCH_RESULTS" ? this.winningTeamIds(teams) : [],
     };
   }
 
@@ -1664,6 +2061,7 @@ export class GameRoom extends DurableObject<Env> {
       drawerId,
       game: game === null ? null : this.gameViewFor(game, gamePlayers, members, playerId),
       players: this.toViews(members, lobby),
+      customWords: this.customWordViews(lobby, playerId),
       serverTime: Date.now(),
     };
   }

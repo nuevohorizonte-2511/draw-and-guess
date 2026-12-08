@@ -5,10 +5,14 @@
  */
 
 import {
+  CUSTOM_WORD_CATEGORY,
   HINT_REVEAL_FRACTIONS,
   chooseHintPosition,
   countWordLetters,
+  difficultyForWord,
   maxHintLetters,
+  normalizeGuess,
+  type GameSettings,
   type WordOptionView,
 } from "../../shared/game";
 import type { WordEntry } from "./words";
@@ -16,6 +20,50 @@ import type { WordEntry } from "./words";
 export interface WordOption extends WordOptionView {
   word: string;
   category: string;
+}
+
+function dedupeNormalized(entries: readonly WordEntry[]): WordEntry[] {
+  const seen = new Set<string>();
+  const unique: WordEntry[] = [];
+  for (const entry of entries) {
+    const key = normalizeGuess(entry.word);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(entry);
+  }
+  return unique;
+}
+
+/**
+ * Construye el pool del turno combinando banco y palabras de sala.
+ * Los filtros de categoría y dificultad se aplican al banco general; las
+ * palabras de sala se incluyen siempre que su modo esté activo.
+ */
+export function buildWordPool(
+  bank: readonly WordEntry[],
+  customWords: readonly string[],
+  settings: GameSettings,
+): WordEntry[] {
+  const customEntries: WordEntry[] = customWords.map((word) => ({
+    word,
+    category: CUSTOM_WORD_CATEGORY,
+    difficulty: difficultyForWord(word),
+  }));
+
+  if (settings.customWordMode === "only") {
+    return dedupeNormalized(customEntries);
+  }
+
+  const categories = new Set(settings.categories);
+  const filteredBank = bank.filter(
+    (entry) =>
+      (categories.size === 0 || categories.has(entry.category)) &&
+      (settings.difficulty === "any" || entry.difficulty === settings.difficulty),
+  );
+
+  return dedupeNormalized(
+    settings.customWordMode === "mixed" ? [...filteredBank, ...customEntries] : filteredBank,
+  );
 }
 
 /** Baraja una copia y devuelve hasta `count` palabras distintas. */
@@ -35,7 +83,7 @@ export function pickWordOptions(
   const used = new Set<string>();
   const options: WordOption[] = [];
   for (const entry of pool) {
-    const key = entry.word.toLocaleLowerCase("es");
+    const key = normalizeGuess(entry.word);
     if (used.has(key)) continue;
     used.add(key);
     options.push({

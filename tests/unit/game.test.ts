@@ -1,35 +1,71 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CUSTOM_WORD_CATEGORY,
   DEFAULT_GAME_SETTINGS,
   HINT_REVEAL_FRACTIONS,
+  WORD_CATEGORIES,
+  WORD_DIFFICULTIES,
+  autoAssignTeams,
   buildWordMask,
   chooseHintPosition,
   countWordLetters,
+  difficultyForWord,
+  interleaveTeams,
   maxHintLetters,
   normalizeGuess,
+  parseCustomWord,
   parseGameSettings,
   roundForTurn,
   scoreForDrawer,
   scoreForGuessOrder,
   turnDrawerIndex,
+  type GameSettings,
+  type TeamId,
 } from "../../shared/game";
-import { hintDeadlines, hintsForElapsed, pickWordOptions } from "../../worker/game/logic";
-import type { WordEntry } from "../../worker/game/words";
+import {
+  buildWordPool,
+  hintDeadlines,
+  hintsForElapsed,
+  pickWordOptions,
+} from "../../worker/game/logic";
+import { WORD_BANK, type WordEntry } from "../../worker/game/words";
 
 describe("parseGameSettings", () => {
   it("usa los valores por defecto si no se envían ajustes", () => {
     expect(parseGameSettings(undefined)).toEqual(DEFAULT_GAME_SETTINGS);
   });
 
-  it("acepta solo rondas y tiempos permitidos", () => {
+  it("acepta rondas y tiempos permitidos y rellena los ajustes nuevos", () => {
     expect(parseGameSettings({ rounds: 5, turnSeconds: 60 })).toEqual({
+      ...DEFAULT_GAME_SETTINGS,
       rounds: 5,
       turnSeconds: 60,
     });
     expect(parseGameSettings({ rounds: 1, turnSeconds: 30 })).toEqual({
+      ...DEFAULT_GAME_SETTINGS,
       rounds: 1,
       turnSeconds: 30,
+    });
+  });
+
+  it("acepta equipos, categorías, dificultad y palabras de sala", () => {
+    expect(
+      parseGameSettings({
+        rounds: 3,
+        turnSeconds: 80,
+        mode: "teams",
+        categories: ["Animales", "Comida"],
+        difficulty: "hard",
+        customWordMode: "mixed",
+      }),
+    ).toEqual({
+      rounds: 3,
+      turnSeconds: 80,
+      mode: "teams",
+      categories: ["Animales", "Comida"],
+      difficulty: "hard",
+      customWordMode: "mixed",
     });
   });
 
@@ -38,6 +74,101 @@ describe("parseGameSettings", () => {
     expect(parseGameSettings({ rounds: 3, turnSeconds: 45 })).toBeNull();
     expect(parseGameSettings({ rounds: "3", turnSeconds: 80 })).toBeNull();
     expect(parseGameSettings(null)).toBeNull();
+  });
+
+  it("valida modo, categorías, dificultad y palabras de sala", () => {
+    const base = { rounds: 3, turnSeconds: 80 };
+
+    expect(parseGameSettings({ ...base, mode: "duo" })).toBeNull();
+    expect(parseGameSettings({ ...base, categories: "Animales" })).toBeNull();
+    expect(parseGameSettings({ ...base, categories: ["Inventada"] })).toBeNull();
+    expect(parseGameSettings({ ...base, categories: ["Animales", "Animales"] })).toBeNull();
+    expect(parseGameSettings({ ...base, difficulty: "extreme" })).toBeNull();
+    expect(parseGameSettings({ ...base, customWordMode: "on" })).toBeNull();
+    // Un `null` explícito no equivale a omitir el campo: se rechaza en vez
+    // de aplicar valores por defecto silenciosamente.
+    expect(parseGameSettings({ ...base, mode: null })).toBeNull();
+    expect(parseGameSettings({ ...base, difficulty: null })).toBeNull();
+    expect(parseGameSettings({ ...base, customWordMode: null })).toBeNull();
+  });
+});
+
+describe("palabras personalizadas", () => {
+  it("recorta, reduce espacios y conserva tildes y guiones", () => {
+    expect(parseCustomWord("  Dragón   Azul  ")).toBe("Dragón Azul");
+    expect(parseCustomWord("arco-iris")).toBe("arco-iris");
+    expect(parseCustomWord("pingüino")).toBe("pingüino");
+    expect(parseCustomWord("l'illa")).toBe("l'illa");
+  });
+
+  it("rechaza vacíos, longitudes fuera de rango, HTML y dígitos", () => {
+    for (const value of [
+      "",
+      "a",
+      "x".repeat(41),
+      "<script>alert(1)</script>",
+      "pizza123",
+      "dos\npalabras",
+      5,
+      null,
+    ]) {
+      expect(parseCustomWord(value), String(value)).toBeNull();
+    }
+  });
+
+  it("deriva la dificultad de la longitud de la palabra", () => {
+    expect(difficultyForWord("pizza")).toBe("easy");
+    expect(difficultyForWord("tortuga")).toBe("medium");
+    expect(difficultyForWord("astronauta")).toBe("hard");
+    expect(difficultyForWord("avión")).toBe("easy");
+  });
+});
+
+describe("equipos", () => {
+  it("reparte automáticamente y equilibra cuando es posible", () => {
+    expect(autoAssignTeams(["a", "b", "c"])).toEqual({ a: "A", b: "B", c: "A" });
+    expect(autoAssignTeams(["a", "b", "c", "d"])).toEqual({
+      a: "A",
+      b: "B",
+      c: "A",
+      d: "B",
+    });
+
+    const odd = autoAssignTeams(["a", "b", "c", "d", "e"]);
+    const values = Object.values(odd);
+    const countA = values.filter((team) => team === "A").length;
+    const countB = values.filter((team) => team === "B").length;
+    expect(Math.abs(countA - countB)).toBe(1);
+  });
+
+  it("intercala equipos y respeta el orden interno", () => {
+    const players: Array<{ id: string; team: TeamId | null }> = [
+      { id: "a1", team: "A" },
+      { id: "a2", team: "A" },
+      { id: "b1", team: "B" },
+      { id: "b2", team: "B" },
+    ];
+    expect(interleaveTeams(players, (player) => player.team).map((player) => player.id)).toEqual([
+      "a1",
+      "b1",
+      "a2",
+      "b2",
+    ]);
+
+    const uneven: Array<{ id: string; team: TeamId | null }> = [
+      { id: "a1", team: "A" },
+      { id: "a2", team: "A" },
+      { id: "a3", team: "A" },
+      { id: "b1", team: "B" },
+      { id: "b2", team: "B" },
+    ];
+    expect(interleaveTeams(uneven, (player) => player.team).map((player) => player.id)).toEqual([
+      "a1",
+      "b1",
+      "a2",
+      "b2",
+      "a3",
+    ]);
   });
 });
 
@@ -121,18 +252,91 @@ describe("pistas", () => {
   });
 });
 
+describe("banco de palabras", () => {
+  it("mantiene categorías válidas, dificultad y palabras normalizadas únicas", () => {
+    const categories = new Set<string>(WORD_CATEGORIES);
+    const normalized = new Set<string>();
+
+    for (const entry of WORD_BANK) {
+      expect(categories.has(entry.category), entry.word).toBe(true);
+      expect(WORD_DIFFICULTIES).toContain(entry.difficulty);
+      expect(normalized.has(normalizeGuess(entry.word)), entry.word).toBe(false);
+      normalized.add(normalizeGuess(entry.word));
+    }
+  });
+});
+
+describe("buildWordPool", () => {
+  const bank: WordEntry[] = [
+    { word: "pizza", category: "Comida", difficulty: "easy" },
+    { word: "tortuga", category: "Animales", difficulty: "medium" },
+    { word: "delfín", category: "Animales", difficulty: "medium" },
+    { word: "astronauta", category: "Profesiones", difficulty: "hard" },
+  ];
+
+  const base: GameSettings = {
+    ...DEFAULT_GAME_SETTINGS,
+    categories: [],
+    difficulty: "any",
+    customWordMode: "off",
+  };
+
+  it("filtra el banco por categoría y dificultad", () => {
+    expect(
+      buildWordPool(bank, [], { ...base, categories: ["Animales"] }).map((entry) => entry.word),
+    ).toEqual(["tortuga", "delfín"]);
+
+    expect(
+      buildWordPool(bank, [], { ...base, difficulty: "hard" }).map((entry) => entry.word),
+    ).toEqual(["astronauta"]);
+  });
+
+  it("usa solo palabras de sala cuando corresponde", () => {
+    const pool = buildWordPool(bank, ["Nave espacial", "Pizza"], {
+      ...base,
+      customWordMode: "only",
+    });
+    expect(pool.map((entry) => entry.word)).toEqual(["Nave espacial", "Pizza"]);
+    expect(pool.every((entry) => entry.category === CUSTOM_WORD_CATEGORY)).toBe(true);
+  });
+
+  it("mezcla sin duplicar palabras normalizadas", () => {
+    const pool = buildWordPool(bank, ["PIZZA", "Nave espacial"], {
+      ...base,
+      customWordMode: "mixed",
+    });
+    expect(pool.map((entry) => entry.word)).toEqual([
+      "pizza",
+      "tortuga",
+      "delfín",
+      "astronauta",
+      "Nave espacial",
+    ]);
+  });
+
+  it("ignora las palabras de sala si el modo está desactivado", () => {
+    expect(buildWordPool(bank, ["Nave espacial"], base).map((entry) => entry.word)).toEqual([
+      "pizza",
+      "tortuga",
+      "delfín",
+      "astronauta",
+    ]);
+  });
+});
+
 describe("pickWordOptions", () => {
   const bank: WordEntry[] = [
-    { word: "jirafa", category: "Animales" },
-    { word: "tortuga", category: "Animales" },
-    { word: "pizza", category: "Comida" },
-    { word: "jirafa", category: "Animales" },
+    { word: "jirafa", category: "Animales", difficulty: "medium" },
+    { word: "tortuga", category: "Animales", difficulty: "medium" },
+    { word: "pizza", category: "Comida", difficulty: "easy" },
+    { word: "jirafa", category: "Animales", difficulty: "medium" },
+    { word: "JIRAFA", category: "Animales", difficulty: "medium" },
   ];
 
   it("devuelve opciones distintas con identificadores estables", () => {
     const options = pickWordOptions(bank, 3, () => 0.5);
     expect(options).toHaveLength(3);
-    expect(new Set(options.map((option) => option.word)).size).toBe(3);
+    expect(new Set(options.map((option) => normalizeGuess(option.word))).size).toBe(3);
     expect(options.map((option) => option.id)).toEqual(["opt_1", "opt_2", "opt_3"]);
     expect(options.every((option) => option.label === option.word)).toBe(true);
   });

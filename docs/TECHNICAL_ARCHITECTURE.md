@@ -100,6 +100,18 @@ cliente. La lógica pura vive en `shared/game.ts` y
 `worker/game/logic.ts`; el banco de palabras, solo en
 `worker/game/words.ts`, fuera del bundle del cliente.
 
+**Fase 4 implementada:** `members` y `game_players` incorporan `team_id`;
+`game` guarda `mode`, `categories_json`, `difficulty` y
+`custom_word_mode`; y se añade `room_words` con las palabras propias de la
+sala (`id`, `word`, `normalized` único y `created_at`). Los Durable
+Objects existentes se migran con `ensureColumn` sin perder estado y sin
+migración D1. El reparto de equipos, el orden intercalado de turnos y la
+construcción del pool (`buildWordPool`) son funciones puras y probadas en
+`shared/game.ts` y `worker/game/logic.ts`. Las palabras de sala están
+aisladas por DO, se borran al cerrar la sala y solo se envían al
+anfitrión en `WAITING`/`MATCH_RESULTS`. El servidor valida configuración,
+equipos no vacíos y pool mínimo antes de crear la partida.
+
 Las conexiones WebSocket deben usar la Hibernation API
 (`ctx.acceptWebSocket`, `webSocketMessage`, `webSocketClose`,
 `webSocketError`). No usar `server.accept()`: mantiene el objeto activo y
@@ -236,13 +248,14 @@ limitar intentos de adivinanza.
 
 ## 7. Estados del juego
 
-Estados implementados en la Fase 3: - `WAITING` - `WORD_SELECTION` -
+Estados implementados en las fases 3 y 4: - `WAITING` - `WORD_SELECTION` -
 `DRAWING` - `ROUND_RESULTS` - `MATCH_RESULTS` - `CLOSED`
 
 Estados conceptuales reservados para fases posteriores: `STARTING`,
-`NEXT_TURN`, `FINISHED` y `CANCELLED`. La Fase 3 no los usa: `WAITING`
-cubre la espera y la revancha, `ROUND_RESULTS` encadena turnos y
-`MATCH_RESULTS` presenta el marcador final.
+`NEXT_TURN`, `FINISHED` y `CANCELLED`. La Fase 4 reutiliza los estados de
+la Fase 3: `WAITING` cubre la espera, la configuración de equipos y la
+revancha; `ROUND_RESULTS` encadena turnos y `MATCH_RESULTS` presenta el
+marcador individual y de equipos.
 
 Todas las transiciones pasan por una función central del motor de juego.
 Cada transición valida estado actual, permisos y condiciones.

@@ -223,18 +223,38 @@ Durable Object para seleccionar palabra, revelar pistas, cerrar el turno
 y avanzar de ronda aunque ningún cliente actúe. Los resultados de partida
 son efímeros en el DO; su persistencia en D1 se difiere a la Fase 5.
 
+**Fase 4 implementada.** Se amplía el SQLite del Durable Object, sin
+migración D1:
+
+- `members.team_id`: equipo asignado en el lobby (`A`, `B` o `NULL`).
+- `game.mode`, `game.categories_json`, `game.difficulty` y
+  `game.custom_word_mode`: configuración validada al iniciar.
+- `game_players.team_id`: equipo fijado para cada participante al iniciar.
+- `room_words`: palabras propias de la sala con `id`, `word`, `normalized`
+  (único en la sala) y `created_at`. Se borran al cerrar la sala y nunca se
+  comparten entre salas.
+
+Los Durable Objects creados antes de esta fase se migran con
+`ensureColumn` al abrirse. Las palabras de sala solo se entregan al
+anfitrión en `WAITING` o `MATCH_RESULTS`, nunca a invitados ni durante la
+partida.
+
 ## 4. Mensajes cliente → servidor
 
 Todos los mensajes deben incluir `type`, `version` y un `requestId`
 cuando se necesite correlación.
 
-### 4.0 Mensajes implementados (Fases 1, 2 y 3)
+### 4.0 Mensajes implementados (Fases 1, 2, 3 y 4)
 
 ``` json
 { "type": "PING", "version": 1 }
 { "type": "LEAVE_ROOM", "version": 1 }
 { "type": "HOST_KICK_PLAYER", "version": 1, "requestId": "req_130", "targetPlayerId": "uuid" }
-{ "type": "HOST_START_MATCH", "version": 1, "requestId": "req_200", "settings": { "rounds": 3, "turnSeconds": 80 } }
+{ "type": "HOST_START_MATCH", "version": 1, "requestId": "req_200", "settings": { "rounds": 3, "turnSeconds": 80, "mode": "teams", "categories": ["Animales"], "difficulty": "any", "customWordMode": "mixed" } }
+{ "type": "HOST_SET_TEAM", "version": 1, "requestId": "req_202", "targetPlayerId": "uuid", "teamId": "A" }
+{ "type": "HOST_AUTO_ASSIGN_TEAMS", "version": 1, "requestId": "req_203" }
+{ "type": "CUSTOM_WORDS_ADD", "version": 1, "requestId": "req_204", "words": ["Dragón Azul", "Nave espacial"] }
+{ "type": "CUSTOM_WORDS_REMOVE", "version": 1, "requestId": "req_205", "wordId": 7 }
 { "type": "WORD_SELECT", "version": 1, "requestId": "req_201", "wordOptionId": "opt_2" }
 { "type": "CHAT_MESSAGE", "version": 1, "text": "jirafa" }
 {
@@ -263,10 +283,25 @@ cuando se necesite correlación.
   `WAITING`. El objetivo debe seguir en la sala y no puede ser el propio
   anfitrión.
 - `HOST_START_MATCH`: solo el anfitrión. Acepta `rounds` en `1 | 3 | 5 |
-  7` y `turnSeconds` en `30 | 60 | 80 | 100`; sin `settings` usa `3` y
-  `80`. Exige al menos dos jugadores conectados y solo se admite en
-  `WAITING` o `MATCH_RESULTS` (revancha). Los participantes son los
-  miembros conectados en ese momento.
+  7`, `turnSeconds` en `30 | 60 | 80 | 100`, `mode` en `individual |
+  teams`, `categories` como lista sin duplicados de categorías conocidas,
+  `difficulty` en `any | easy | medium | hard` y `customWordMode` en `off |
+  only | mixed`. Los campos omitidos usan los valores por defecto (`3`,
+  `80`, `individual`, `[]`, `any`, `off`); un `null` explícito se rechaza.
+  Exige al menos dos jugadores conectados y solo se admite en `WAITING` o
+  `MATCH_RESULTS` (revancha). Los participantes son los miembros conectados
+  en ese momento.
+- `HOST_SET_TEAM`: solo el anfitrión en `WAITING` o `MATCH_RESULTS`.
+  `teamId` es `A`, `B` o `null` para dejar al jugador sin equipo.
+- `HOST_AUTO_ASSIGN_TEAMS`: solo el anfitrión en `WAITING` o
+  `MATCH_RESULTS`. Reparte a los conectados alternando equipos y
+  equilibrando cuando es posible.
+- `CUSTOM_WORDS_ADD`: solo el anfitrión en `WAITING` o `MATCH_RESULTS`.
+  Acepta entre 1 y 50 palabras por mensaje; el servidor recorta, normaliza
+  y rechaza duplicados con `DUPLICATE_WORD`. El límite es de 100 palabras
+  por sala (`WORD_LIMIT_REACHED`).
+- `CUSTOM_WORDS_REMOVE`: solo el anfitrión en `WAITING` o
+  `MATCH_RESULTS`. `wordId` debe ser un entero positivo de la sala.
 - `WORD_SELECT`: solo el dibujante durante `WORD_SELECTION`. El
   `wordOptionId` debe ser una de las tres opciones entregadas.
 - `CHAT_MESSAGE`: texto de 1 a 200 caracteres. Durante `DRAWING`, los
@@ -289,12 +324,15 @@ trazos con `BAD_STATE`.
 Límites y validación del servidor:
 
 - Mensaje máximo absoluto: 8 KiB (`ROOM_MAX_MESSAGE_BYTES`).
-- Mensajes que no son `DRAW_STROKE`: 1 KiB (`ROOM_MAX_LOBBY_MESSAGE_BYTES`).
+- Mensajes que no son `DRAW_STROKE` ni `CUSTOM_WORDS_ADD`: 1 KiB
+  (`ROOM_MAX_LOBBY_MESSAGE_BYTES`).
 - Máximo 256 puntos por lote (`CANVAS_MAX_POINTS_PER_BATCH`).
 - Puntos finitos dentro de 0–1000 en X y 0–600 en Y.
 - Rate limit: 150 mensajes de dibujo y 30 mensajes generales por jugador
   cada 10 s. Los mensajes inválidos consumen la cuota general.
 - Los trazos se guardan por lote en el Durable Object, nunca en D1.
+- Palabras de sala: 2–40 letras, sin HTML, dígitos ni caracteres de
+  control; máximo 50 por mensaje y 100 por sala.
 
 El servidor valida JSON, tamaño, `version: 1` y el esquema antes de
 actuar. Los mensajes 4.1–4.10 describen el resto del contrato previsto
@@ -396,9 +434,58 @@ El servidor aplica una lista blanca de propiedades y rangos.
 {
   "type": "HOST_START_MATCH",
   "version": 1,
-  "requestId": "req_129"
+  "requestId": "req_129",
+  "settings": {
+    "rounds": 3,
+    "turnSeconds": 80,
+    "mode": "teams",
+    "categories": ["Animales", "Comida"],
+    "difficulty": "any",
+    "customWordMode": "mixed"
+  }
 }
 ```
+
+Solo el anfitrión. El servidor valida la lista blanca completa, los
+equipos y el pool de palabras antes de crear la partida. Si en modo
+equipos falta un equipo con jugadores conectados responde
+`TEAMS_REQUIRED`; si no hay al menos tres palabras disponibles responde
+`WORD_POOL_TOO_SMALL`.
+
+### 4.8.1 `HOST_SET_TEAM`
+
+``` json
+{
+  "type": "HOST_SET_TEAM",
+  "version": 1,
+  "requestId": "req_131",
+  "targetPlayerId": "player_abc",
+  "teamId": "A"
+}
+```
+
+Solo el anfitrión en `WAITING` o `MATCH_RESULTS`. `teamId` puede ser
+`"A"`, `"B"` o `null`.
+
+### 4.8.2 `HOST_AUTO_ASSIGN_TEAMS`
+
+``` json
+{ "type": "HOST_AUTO_ASSIGN_TEAMS", "version": 1, "requestId": "req_132" }
+```
+
+Solo el anfitrión en `WAITING` o `MATCH_RESULTS`. Equilibra a los
+jugadores conectados alternando equipos.
+
+### 4.8.3 `CUSTOM_WORDS_ADD` / `CUSTOM_WORDS_REMOVE`
+
+``` json
+{ "type": "CUSTOM_WORDS_ADD", "version": 1, "requestId": "req_133", "words": ["Dragón Azul", "Nave espacial"] }
+{ "type": "CUSTOM_WORDS_REMOVE", "version": 1, "requestId": "req_134", "wordId": 7 }
+```
+
+Solo el anfitrión en `WAITING` o `MATCH_RESULTS`. Cada palabra se valida
+en el borde y se normaliza antes de comprobar duplicados. El mensaje de
+importación puede llegar hasta 8 KiB.
 
 ### 4.9 `HOST_KICK_PLAYER`
 
@@ -423,13 +510,15 @@ El servidor aplica una lista blanca de propiedades y rangos.
 
 ## 5. Mensajes servidor → cliente
 
-### 5.0 Mensajes implementados (Fases 1, 2 y 3)
+### 5.0 Mensajes implementados (Fases 1, 2, 3 y 4)
 
 - `ROOM_SNAPSHOT`: `{ code, status, capacity, you: { playerId, isHost,
-  canDraw }, drawerId, game, players, serverTime }`. Se envía al conectar,
-  al cambiar la presencia, al transferir el anfitrión y en cada
-  transición de la partida. `game` es `null` fuera de la partida o un
-  `GameView` filtrado por rol (ver 5.16).
+  canDraw }, drawerId, game, players, customWords, serverTime }`. Se envía
+  al conectar, al cambiar la presencia, al transferir el anfitrión y en
+  cada transición de la partida. `game` es `null` fuera de la partida o un
+  `GameView` filtrado por rol (ver 5.16). `customWords` solo contiene datos
+  para el anfitrión en `WAITING` o `MATCH_RESULTS`; en el resto de casos es
+  un arreglo vacío.
 - `PLAYER_JOINED`: `{ player, players }` para el resto del lobby.
 - `PLAYER_LEFT`: `{ playerId, reason: "left" | "disconnected" | "kicked",
   players }`.
@@ -452,15 +541,17 @@ El servidor aplica una lista blanca de propiedades y rangos.
 - `ERROR`: `{ code, message, requestId? }` con códigos estables
   (`BAD_JSON`, `BAD_MESSAGE`, `UNSUPPORTED_VERSION`, `MESSAGE_TOO_LARGE`,
   `RATE_LIMITED`, `FORBIDDEN`, `PLAYER_NOT_FOUND`, `BAD_STATE`,
-  `NOT_ENOUGH_PLAYERS`, `ROOM_IN_PROGRESS`, etc.).
+  `NOT_ENOUGH_PLAYERS`, `ROOM_IN_PROGRESS`, `TEAMS_REQUIRED`,
+  `WORD_POOL_TOO_SMALL`, `DUPLICATE_WORD`, `WORD_LIMIT_REACHED`, etc.).
 
-Cada `RoomPlayerView` es `{ id, displayName, avatarId, isHost, connected }`.
-Los mensajes 5.1–5.15 siguientes describen el contrato conceptual de
-partida. La Fase 3 no usa mensajes separados `WORD_OPTIONS`, `WORD_MASK`,
-`GUESS_RESULT`, `SCORE_UPDATE`, `TIMER_SYNC`, `ROUND_RESULT` ni
-`MATCH_RESULT`: todo el estado público de la partida viaja en
-`ROOM_SNAPSHOT.game` (5.16), y los eventos de chat/acierto en
-`CHAT_EVENT`. `DRAW_EVENT` (5.7) mantiene el esquema de la Fase 2.
+Cada `RoomPlayerView` es `{ id, displayName, avatarId, isHost, connected,
+teamId }`, donde `teamId` es `"A"`, `"B"` o `null`. Los mensajes 5.1–5.15
+siguientes describen el contrato conceptual de partida. Las fases 3 y 4 no
+usan mensajes separados `WORD_OPTIONS`, `WORD_MASK`, `GUESS_RESULT`,
+`SCORE_UPDATE`, `TIMER_SYNC`, `ROUND_RESULT` ni `MATCH_RESULT`: todo el
+estado público de la partida viaja en `ROOM_SNAPSHOT.game` (5.16), y los
+eventos de chat/acierto en `CHAT_EVENT`. `DRAW_EVENT` (5.7) mantiene el
+esquema de la Fase 2.
 
 Códigos de cierre WebSocket:
 
@@ -596,14 +687,25 @@ Código estable y mensaje seguro:
 }
 ```
 
-### 5.16 `ROOM_SNAPSHOT.game` (Fase 3)
+### 5.16 `ROOM_SNAPSHOT.game` (Fases 3 y 4)
 
 El estado de la partida se filtra por rol antes de enviarse. Campos de
 `GameView`:
 
 ``` ts
+interface GameSettings {
+  rounds: number;
+  turnSeconds: number;
+  mode: "individual" | "teams";
+  categories: string[];      // vacío = todas las del banco
+  difficulty: "any" | "easy" | "medium" | "hard";
+  customWordMode: "off" | "only" | "mixed";
+}
+
 interface GameView {
   phase: "WORD_SELECTION" | "DRAWING" | "ROUND_RESULTS" | "MATCH_RESULTS";
+  mode: "individual" | "teams";
+  settings: GameSettings;
   round: number;            // 1-based
   totalRounds: number;
   turn: number;             // 0-based global
@@ -616,13 +718,18 @@ interface GameView {
   wordMask: string;         // "_ _ _ _" para adivinadores
   revealedPositions: number[];
   correctPlayerIds: string[];
-  scores: { playerId, displayName, avatarId, points, correctGuesses, connected }[];
+  scores: {
+    playerId; displayName; avatarId; points; correctGuesses; connected;
+    teamId: "A" | "B" | null;
+  }[];
+  teams: { id: "A" | "B"; name: string; points: number; playerIds: string[] }[];
   youAreDrawer: boolean;
   matchStartedAt: number;
   word: string | null;          // solo dibujante o al revelar
   wordOptions: { id, label }[] | null; // solo dibujante en WORD_SELECTION
   roundResult: RoundResultView | null;
   winnerIds: string[];
+  winnerTeamIds: ("A" | "B")[];
 }
 ```
 
@@ -636,6 +743,9 @@ Reglas de privacidad:
   en el snapshot de un adivinador.
 - El banco de palabras vive solo en `worker/game/words.ts` y no forma
   parte del bundle del cliente.
+- Las palabras personalizadas solo viajan en `customWords`, y únicamente
+  al anfitrión en `WAITING` o `MATCH_RESULTS`. Nunca se incluyen en
+  `GameView` ni se envían a adivinadores.
 
 Reglas de juego implementadas:
 
@@ -653,6 +763,12 @@ Reglas de juego implementadas:
   rota el dibujante o se pasa a `MATCH_RESULTS`.
 - El cierre por tiempo lo ejecuta el servidor aunque ningún cliente
   actúe.
+- En modo equipos `teams` agrega la puntuación individual; `winnerIds`
+  sigue siendo individual y `winnerTeamIds` indica el equipo o equipos con
+  más puntos. `teams` es `[]` en modo individual.
+- El pool del turno combina el banco general con las palabras de sala según
+  `customWordMode`; `categories` y `difficulty` filtran solo el banco
+  general. Los duplicados se comparan tras normalizar.
 
 ## 6. Reglas de privacidad por mensaje
 

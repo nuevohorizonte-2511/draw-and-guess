@@ -130,6 +130,28 @@ Criterios: - Equipos equilibrados cuando sea posible. - No iniciar con
 equipo vacío. - Palabras personalizadas aisladas por sala. - Duplicados
 normalizados rechazados. - Configuración validada en servidor.
 
+**Estado (2026-12-07):** implementada y verificada en local. Modos
+individual/equipos, asignación manual y automática equilibrada, validación
+de equipos no vacíos (`TEAMS_REQUIRED`), rotación intercalada por equipo y
+marcador agregado en `GameView.teams` con `winnerTeamIds`. Banco de
+palabras con categorías y dificultad derivada de la longitud; filtros
+validados en servidor y pool mínimo de tres opciones
+(`WORD_POOL_TOO_SMALL`). Palabras de sala en SQLite del DO, aisladas por
+sala, visibles solo para el anfitrión en `WAITING`/`MATCH_RESULTS`,
+importación por texto, duplicados normalizados rechazados y límite de 100
+palabras. Las 92 pruebas unitarias pasan; la integración con `wrangler dev`
+supera 15 comprobaciones nuevas (palabras de sala, privacidad, duplicados,
+equipos, aislamiento, configuración y puntuación de equipo) además de las
+suites anteriores. El bundle del cliente no contiene el banco de palabras.
+No se requiere migración D1: `ensureColumn` actualiza los Durable Objects
+existentes.
+
+Criterios de aceptación cubiertos: el reparto automático equilibra los
+equipos; el servidor impide iniciar con un equipo vacío; las palabras de
+sala no se comparten entre salas ni se filtran a adivinadores; los
+duplicados normalizados se rechazan; modo, categorías, dificultad y uso de
+palabras de sala se validan en el borde del servidor.
+
 ### Fase 5 --- Perfiles, historial y ranking
 
 Entregables: - Persistencia de partidas. - Estadísticas. - Historial. -

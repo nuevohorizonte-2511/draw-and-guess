@@ -228,7 +228,14 @@ describe("parseRoomClientMessage: dibujo", () => {
       message: {
         type: "HOST_START_MATCH",
         version: 1,
-        settings: { rounds: 5, turnSeconds: 60 },
+        settings: {
+          rounds: 5,
+          turnSeconds: 60,
+          mode: "individual",
+          categories: [],
+          difficulty: "any",
+          customWordMode: "off",
+        },
         requestId: "start-1",
       },
     });
@@ -240,7 +247,14 @@ describe("parseRoomClientMessage: dibujo", () => {
       message: {
         type: "HOST_START_MATCH",
         version: 1,
-        settings: { rounds: 3, turnSeconds: 80 },
+        settings: {
+          rounds: 3,
+          turnSeconds: 80,
+          mode: "individual",
+          categories: [],
+          difficulty: "any",
+          customWordMode: "off",
+        },
       },
     });
   });
@@ -308,5 +322,140 @@ describe("parseRoomClientMessage: dibujo", () => {
       ok: true,
       message: { type: "CANVAS_REQUEST", version: 1 },
     });
+  });
+});
+
+describe("parseRoomClientMessage: equipos y palabras de sala", () => {
+  it("acepta HOST_SET_TEAM con equipo o sin equipo", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({
+          type: "HOST_SET_TEAM",
+          version: 1,
+          targetPlayerId: "player-1",
+          teamId: "A",
+          requestId: "team-1",
+        }),
+      ),
+    ).toEqual({
+      ok: true,
+      message: {
+        type: "HOST_SET_TEAM",
+        version: 1,
+        targetPlayerId: "player-1",
+        teamId: "A",
+        requestId: "team-1",
+      },
+    });
+
+    expect(
+      parseRoomClientMessage(
+        payload({ type: "HOST_SET_TEAM", version: 1, targetPlayerId: "player-1", teamId: null }),
+      ),
+    ).toMatchObject({ ok: true, message: { teamId: null } });
+  });
+
+  it("rechaza equipos o jugadores inválidos", () => {
+    for (const teamId of ["C", "a", "", 1, undefined]) {
+      expect(
+        parseRoomClientMessage(
+          payload({ type: "HOST_SET_TEAM", version: 1, targetPlayerId: "player-1", teamId }),
+        ),
+        String(teamId),
+      ).toMatchObject({ ok: false, code: "BAD_MESSAGE" });
+    }
+
+    expect(
+      parseRoomClientMessage(
+        payload({ type: "HOST_SET_TEAM", version: 1, targetPlayerId: "", teamId: "A" }),
+      ),
+    ).toMatchObject({ ok: false, code: "BAD_MESSAGE" });
+  });
+
+  it("acepta HOST_AUTO_ASSIGN_TEAMS", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({ type: "HOST_AUTO_ASSIGN_TEAMS", version: 1, requestId: "auto-1" }),
+      ),
+    ).toEqual({
+      ok: true,
+      message: { type: "HOST_AUTO_ASSIGN_TEAMS", version: 1, requestId: "auto-1" },
+    });
+  });
+
+  it("normaliza y valida la importación de palabras", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({
+          type: "CUSTOM_WORDS_ADD",
+          version: 1,
+          words: ["  Dragón   Azul ", "arco-iris"],
+          requestId: "words-1",
+        }),
+      ),
+    ).toEqual({
+      ok: true,
+      message: {
+        type: "CUSTOM_WORDS_ADD",
+        version: 1,
+        words: ["Dragón Azul", "arco-iris"],
+        requestId: "words-1",
+      },
+    });
+
+    for (const words of [[], ["<b>hola</b>"], ["a"], ["pizza", 5], "pizza"]) {
+      expect(
+        parseRoomClientMessage(payload({ type: "CUSTOM_WORDS_ADD", version: 1, words })),
+        JSON.stringify(words),
+      ).toMatchObject({ ok: false, code: "BAD_MESSAGE" });
+    }
+  });
+
+  it("permite importaciones de más de 1 KiB hasta el tope absoluto", () => {
+    const words = Array.from(
+      { length: 50 },
+      (_, index) => `palabra${"x".repeat(20)}${String.fromCharCode(97 + (index % 26))}`,
+    );
+    const raw = payload({ type: "CUSTOM_WORDS_ADD", version: 1, words });
+    expect(raw.length).toBeGreaterThan(ROOM_MAX_LOBBY_MESSAGE_BYTES);
+    expect(raw.length).toBeLessThan(ROOM_MAX_MESSAGE_BYTES);
+    expect(parseRoomClientMessage(raw)).toMatchObject({ ok: true });
+  });
+
+  it("acepta CUSTOM_WORDS_REMOVE solo con identificadores enteros positivos", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({ type: "CUSTOM_WORDS_REMOVE", version: 1, wordId: 7, requestId: "remove-1" }),
+      ),
+    ).toEqual({
+      ok: true,
+      message: { type: "CUSTOM_WORDS_REMOVE", version: 1, wordId: 7, requestId: "remove-1" },
+    });
+
+    for (const wordId of [0, -1, 1.5, "7", null]) {
+      expect(
+        parseRoomClientMessage(payload({ type: "CUSTOM_WORDS_REMOVE", version: 1, wordId })),
+        String(wordId),
+      ).toMatchObject({ ok: false, code: "BAD_MESSAGE" });
+    }
+  });
+
+  it("acepta la configuración completa de la Fase 4", () => {
+    expect(
+      parseRoomClientMessage(
+        payload({
+          type: "HOST_START_MATCH",
+          version: 1,
+          settings: {
+            rounds: 3,
+            turnSeconds: 80,
+            mode: "teams",
+            categories: ["Animales"],
+            difficulty: "easy",
+            customWordMode: "mixed",
+          },
+        }),
+      ),
+    ).toMatchObject({ ok: true, message: { settings: { mode: "teams" } } });
   });
 });
