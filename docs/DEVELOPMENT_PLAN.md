@@ -112,6 +112,10 @@ de quienes aciertan. El desempate final pasa a decidirse por número de
 aciertos. Motivo: los empates eran frecuentes y adivinar en el último
 segundo valía igual que en el primero. Detalle en `PROJECT_SPEC.md` §6.10.1.
 
+**Verificación (2026-12-08):** 102 pruebas unitarias; suite de puntuación
+7/7 en local y en el preview (`07e3896c-ddb0-4ede-9ba2-58d3fe234038`);
+Fase 4 15/15 y presencia 8/8 sin regresiones.
+
 Criterios de aceptación cubiertos: el secreto no llega a adivinadores
 (snapshot filtrado por rol); el servidor cierra el turno y selecciona
 palabra sin acción del cliente; cada jugador puntúa una sola vez; el

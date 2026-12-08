@@ -294,6 +294,11 @@ El servidor guarda los puntos de cada acierto del turno en la tabla
 `turn_guesses` del Durable Object y los borra al empezar y al cerrar cada
 turno; nunca se aceptan puntos del cliente.
 
+**Verificación en preview (2026-12-08):** desplegado en el Worker
+`07e3896c-ddb0-4ede-9ba2-58d3fe234038`. La suite de puntuación supera
+7/7 contra el preview (primer acierto 100, segundo 79, dibujante 90) y no
+se aplicó ninguna migración D1.
+
 ### 6.11 Modo equipos
 
 -   Dos equipos.

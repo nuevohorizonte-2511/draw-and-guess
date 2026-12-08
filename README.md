@@ -334,6 +334,11 @@ Cambio de puntuación: orden y rapidez (local, 2026-12-08):
   dos aciertos, 90 puntos.
 - Verificación: 102 pruebas unitarias; suite de puntuación 7/7; Fase 4 15/15; presencia 8/8.
 - No requiere migración D1: la tabla `turn_guesses` del Durable Object se crea al abrirse.
+- Worker desplegado en la versión `07e3896c-ddb0-4ede-9ba2-58d3fe234038` (número 11). Contra el
+  preview: puntuación 7/7 (primer acierto 100, segundo 79, dibujante 90), presencia y reconexión
+  8/8 y Fase 4 15/15.
+- Las suites de integración crean muchos usuarios seguidos; si se ejecutan varias en menos de un
+  minuto, el limitador de `/api/session` devuelve `429` y hay que esperar a que venza la ventana.
 
 Limitaciones conocidas:
 
