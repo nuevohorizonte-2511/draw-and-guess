@@ -14,6 +14,7 @@ import {
   TEAM_NAMES,
   WORD_OPTIONS_COUNT,
   WORD_SELECTION_MS,
+  allGuessersCorrect,
   autoAssignTeams as assignTeamsBalanced,
   buildWordMask,
   countWordLetters,
@@ -55,6 +56,7 @@ import {
   hintDeadlines,
   hintsForElapsed,
   pickWordOptions,
+  unusedWordEntries,
   type WordOption,
 } from "../game/logic";
 import {
@@ -121,6 +123,7 @@ interface GameRow extends Record<string, SqlStorageValue> {
   correct_json: string;
   round_result_json: string | null;
   winner_ids_json: string;
+  used_words_json: string;
   started_at: number;
 }
 
@@ -320,6 +323,7 @@ export class GameRoom extends DurableObject<Env> {
            correct_json TEXT NOT NULL,
            round_result_json TEXT,
            winner_ids_json TEXT NOT NULL,
+           used_words_json TEXT NOT NULL DEFAULT '[]',
            started_at INTEGER NOT NULL
          )`,
       );
@@ -347,6 +351,7 @@ export class GameRoom extends DurableObject<Env> {
       this.ensureColumn("game", "categories_json", "TEXT NOT NULL DEFAULT '[]'");
       this.ensureColumn("game", "difficulty", "TEXT NOT NULL DEFAULT 'any'");
       this.ensureColumn("game", "custom_word_mode", "TEXT NOT NULL DEFAULT 'off'");
+      this.ensureColumn("game", "used_words_json", "TEXT NOT NULL DEFAULT '[]'");
       this.ensureColumn("game_players", "team_id", "TEXT");
       // Puntos otorgados por acierto en el turno actual. El promedio del
       // dibujante se calcula con esta tabla y no con el orden global.
@@ -797,7 +802,11 @@ export class GameRoom extends DurableObject<Env> {
         reason,
         players: this.toViews(this.readMembers(), lobby),
       });
-      this.broadcastSnapshots();
+      // Si quien se va era el último adivinador pendiente, el turno puede
+      // cerrarse ya en lugar de esperar al temporizador.
+      if (game === null || !this.finishTurnIfAllGuessersCorrect(game)) {
+        this.broadcastSnapshots();
+      }
       await this.scheduleNextAlarm();
       return;
     }
@@ -888,7 +897,7 @@ export class GameRoom extends DurableObject<Env> {
     const pool = buildWordPool(WORD_BANK, customWords, settings);
     const options = pickWordOptions(pool, WORD_OPTIONS_COUNT);
     const firstDrawer = orderedParticipants[0];
-    if (options.length < WORD_OPTIONS_COUNT || firstDrawer === undefined) {
+    if (options.length === 0 || firstDrawer === undefined) {
       if (ws !== null) {
         this.sendError(
           ws,
@@ -927,9 +936,10 @@ export class GameRoom extends DurableObject<Env> {
         `INSERT INTO game
            (id, phase, mode, round, total_turns, rounds, turn, turn_seconds, categories_json,
             difficulty, custom_word_mode, drawer_id, word, category, options_json, phase_ends_at,
-            revealed_json, correct_json, round_result_json, winner_ids_json, started_at)
+            revealed_json, correct_json, round_result_json, winner_ids_json, used_words_json,
+            started_at)
          VALUES (1, 'WORD_SELECTION', ?, 1, ?, ?, 0, ?, ?, ?, ?, ?, '', '', ?, ?, '[]', '[]',
-                 NULL, '[]', ?)`,
+                 NULL, '[]', '[]', ?)`,
         settings.mode,
         totalTurns,
         settings.rounds,
@@ -1317,29 +1327,48 @@ export class GameRoom extends DurableObject<Env> {
     const updated = this.readGame();
     if (updated === null) return;
 
-    const updatedCorrect = parseStringArray(updated.correct_json);
-    const guesserCount = Math.max(0, gamePlayers.length - 1);
-    if (updatedCorrect.length >= guesserCount && guesserCount > 0) {
-      this.finishTurn(Date.now());
-      return;
+    if (!this.finishTurnIfAllGuessersCorrect(updated)) {
+      this.broadcastSnapshots();
     }
+  }
 
-    this.broadcastSnapshots();
+  /**
+   * Cierra el turno en cuanto todos los adivinadores conectados aciertan.
+   * Los desconectados no pueden responder, así que no deben bloquear el
+   * cierre anticipado. Devuelve `true` si el turno terminó.
+   */
+  private finishTurnIfAllGuessersCorrect(game: GameRow): boolean {
+    if (game.phase !== "DRAWING") return false;
+    const connected = connectedPlayerIds(this.socketPresence());
+    const guesserIds = this.readGamePlayers()
+      .map((row) => row.player_id)
+      .filter((playerId) => playerId !== game.drawer_id && connected.has(playerId));
+    if (!allGuessersCorrect(parseStringArray(game.correct_json), guesserIds)) {
+      return false;
+    }
+    this.finishTurn(Date.now());
+    return true;
   }
 
   private beginDrawing(option: WordOption, now: number): void {
     const game = this.readGame();
     if (game === null) return;
 
+    const usedWords = parseStringArray(game.used_words_json);
+    const usedKey = normalizeGuess(option.word);
+    if (!usedWords.includes(usedKey)) usedWords.push(usedKey);
+
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         `UPDATE game
          SET phase = 'DRAWING', word = ?, category = ?, phase_ends_at = ?,
-             revealed_json = '[]', correct_json = '[]', round_result_json = NULL
+             revealed_json = '[]', correct_json = '[]', round_result_json = NULL,
+             used_words_json = ?
          WHERE id = 1`,
         option.word,
         option.category,
         now + game.turn_seconds * 1000,
+        JSON.stringify(usedWords),
       );
       this.ctx.storage.sql.exec("DELETE FROM turn_guesses");
       this.ctx.storage.sql.exec("UPDATE lobby SET status = 'DRAWING' WHERE id = 1");
@@ -1354,7 +1383,7 @@ export class GameRoom extends DurableObject<Env> {
 
   private finishTurn(now: number): void {
     const game = this.readGame();
-    if (game === null) return;
+    if (game === null || game.phase !== "DRAWING") return;
 
     const members = this.readMembers();
     const correct = parseStringArray(game.correct_json);
@@ -1414,8 +1443,25 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     const drawer = players[turnDrawerIndex(nextTurn, players.length)];
-    const options = pickWordOptions(this.wordPoolForGame(game), WORD_OPTIONS_COUNT);
-    if (drawer === undefined || options.length < WORD_OPTIONS_COUNT) {
+    const fullPool = this.wordPoolForGame(game);
+    const used = new Set(parseStringArray(game.used_words_json));
+    let available = unusedWordEntries(fullPool, used);
+    let recycled = false;
+
+    if (available.length === 0 && fullPool.length > 0) {
+      // El pool filtrado se agotó antes de completar los turnos. Se
+      // recicla para no cortar la partida y se avisa en el chat; mientras
+      // queden palabras nuevas, nunca se repite una ya dibujada.
+      used.clear();
+      available = fullPool;
+      recycled = true;
+    }
+
+    const options = pickWordOptions(
+      available,
+      Math.min(WORD_OPTIONS_COUNT, available.length),
+    );
+    if (drawer === undefined || options.length === 0) {
       this.finishMatch(now);
       return;
     }
@@ -1425,19 +1471,23 @@ export class GameRoom extends DurableObject<Env> {
         `UPDATE game
          SET phase = 'WORD_SELECTION', round = ?, turn = ?, drawer_id = ?, word = '',
              category = '', options_json = ?, phase_ends_at = ?, revealed_json = '[]',
-             correct_json = '[]', round_result_json = NULL
+             correct_json = '[]', round_result_json = NULL, used_words_json = ?
          WHERE id = 1`,
         roundForTurn(nextTurn, players.length),
         nextTurn,
         drawer.player_id,
         JSON.stringify(options),
         now + WORD_SELECTION_MS,
+        recycled ? "[]" : JSON.stringify([...used]),
       );
       this.ctx.storage.sql.exec("UPDATE lobby SET status = 'WORD_SELECTION' WHERE id = 1");
     });
 
     this.resetCanvasAndBroadcast();
     this.broadcastSnapshots();
+    if (recycled) {
+      this.broadcastSystemChat("Se agotaron las palabras nuevas; se reutilizan las anteriores.");
+    }
     this.broadcastSystemChat(
       `Turno de ${this.displayNameOf(drawer.player_id)}. Elige una palabra.`,
     );
@@ -1642,7 +1692,12 @@ export class GameRoom extends DurableObject<Env> {
       reason: "disconnected",
       players: this.toViews(this.readMembers(), lobby),
     });
-    this.broadcastSnapshots();
+    // Si el jugador que se va era el último adivinador pendiente, el turno
+    // puede cerrarse ya en lugar de esperar al temporizador.
+    const game = this.readGame();
+    if (game === null || !this.finishTurnIfAllGuessersCorrect(game)) {
+      this.broadcastSnapshots();
+    }
     await this.scheduleNextAlarm();
   }
 
@@ -1753,7 +1808,7 @@ export class GameRoom extends DurableObject<Env> {
         `SELECT id, phase, mode, round, total_turns, rounds, turn, turn_seconds, categories_json,
                 difficulty, custom_word_mode, drawer_id, word, category, options_json,
                 phase_ends_at, revealed_json, correct_json, round_result_json, winner_ids_json,
-                started_at
+                used_words_json, started_at
          FROM game WHERE id = 1`,
       )
       .toArray()[0];

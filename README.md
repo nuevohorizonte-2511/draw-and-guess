@@ -359,6 +359,23 @@ servidor, el protocolo ni el esquema.
 Desplegado en el Worker `9ccd04b1-ed46-4b33-b416-e715a79b7c6b` el 2026-12-08 y comprobado contra
 el preview con el mismo navegador headless.
 
+## Ajustes de partida (2026-12-08)
+
+- El turno pasa a `ROUND_RESULTS` en cuanto aciertan todos los adivinadores conectados, sin esperar
+  al temporizador. Un jugador desconectado no impide el cierre; si se va el último pendiente, el
+  turno se cierra en ese momento.
+- Cada palabra elegida para dibujar se guarda normalizada y no vuelve a ofrecerse durante el resto
+  de la partida. Si el pool filtrado se agota, se reciclan las palabras y el chat lo avisa; mientras
+  queden palabras nuevas no se repite ninguna.
+- El banco general crece de 82 a 360 palabras (40 por categoría), con la dificultad derivada de la
+  longitud como antes.
+- Las partidas con una o dos palabras disponibles ya no se cancelan: se ofrecen esas opciones en
+  lugar de exigir tres.
+- Verificación local: 109 pruebas unitarias e integración 4/4 con WebSockets reales (5 jugadores con
+  un adivinador ausente y 3 jugadores con 2 palabras para comprobar rotación y reciclado).
+- Sin migración D1: `game.used_words_json` se crea o migra con `ensureColumn` en SQLite del Durable
+  Object. Pendiente de despliegue en el preview.
+
 Limitaciones conocidas:
 
 - La evicción del DO no se puede forzar en local; se comprobó en el preview de la Fase 0.

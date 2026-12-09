@@ -66,6 +66,19 @@ export function buildWordPool(
   );
 }
 
+/**
+ * Devuelve las entradas que todavía no se usaron en la partida. La
+ * comparación es por palabra normalizada para que las tildes o las
+ * mayúsculas no permitan repetir una palabra ya dibujada.
+ */
+export function unusedWordEntries(
+  entries: readonly WordEntry[],
+  usedNormalized: ReadonlySet<string>,
+): WordEntry[] {
+  if (usedNormalized.size === 0) return [...entries];
+  return entries.filter((entry) => !usedNormalized.has(normalizeGuess(entry.word)));
+}
+
 /** Baraja una copia y devuelve hasta `count` palabras distintas. */
 export function pickWordOptions(
   entries: readonly WordEntry[],

@@ -381,6 +381,21 @@ export function turnDrawerIndex(turn: number, playerCount: number): number {
 }
 
 /**
+ * Indica si ya acertaron todos los adivinadores que siguen conectados.
+ * Un jugador desconectado no puede responder, así que no debe impedir
+ * que el turno se cierre antes de tiempo. Sin adivinadores conectados
+ * no se cierra por esta vía: el temporizador sigue siendo la autoridad.
+ */
+export function allGuessersCorrect(
+  correctPlayerIds: readonly string[],
+  guesserIds: readonly string[],
+): boolean {
+  if (guesserIds.length === 0) return false;
+  const correct = new Set(correctPlayerIds);
+  return guesserIds.every((playerId) => correct.has(playerId));
+}
+
+/**
  * Ganadores de la partida: la puntuación máxima decide y, a igualdad de
  * puntos, gana quien tenga más aciertos. Sin puntos no hay ganadores.
  */

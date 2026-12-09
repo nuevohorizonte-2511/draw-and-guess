@@ -6,6 +6,7 @@ import {
   HINT_REVEAL_FRACTIONS,
   WORD_CATEGORIES,
   WORD_DIFFICULTIES,
+  allGuessersCorrect,
   autoAssignTeams,
   buildWordMask,
   chooseHintPosition,
@@ -29,6 +30,7 @@ import {
   hintDeadlines,
   hintsForElapsed,
   pickWordOptions,
+  unusedWordEntries,
 } from "../../worker/game/logic";
 import { WORD_BANK, type WordEntry } from "../../worker/game/words";
 
@@ -324,6 +326,18 @@ describe("banco de palabras", () => {
       normalized.add(normalizeGuess(entry.word));
     }
   });
+
+  it("ofrece al menos 40 palabras por categoría y alguna difícil", () => {
+    expect(WORD_BANK.length).toBe(360);
+    for (const category of WORD_CATEGORIES) {
+      const entries = WORD_BANK.filter((entry) => entry.category === category);
+      expect(entries.length, category).toBeGreaterThanOrEqual(40);
+      expect(
+        entries.some((entry) => entry.difficulty === "hard"),
+        `${category} sin palabras difíciles`,
+      ).toBe(true);
+    }
+  });
 });
 
 describe("buildWordPool", () => {
@@ -404,5 +418,46 @@ describe("pickWordOptions", () => {
   it("devuelve vacío con parámetros no válidos", () => {
     expect(pickWordOptions(bank, 0)).toEqual([]);
     expect(pickWordOptions([], 3)).toEqual([]);
+  });
+});
+
+describe("palabras usadas en la partida", () => {
+  const bank: WordEntry[] = [
+    { word: "jirafa", category: "Animales", difficulty: "medium" },
+    { word: "tortuga", category: "Animales", difficulty: "medium" },
+    { word: "pizza", category: "Comida", difficulty: "easy" },
+  ];
+
+  it("excluye las ya usadas comparando la forma normalizada", () => {
+    const used = new Set([normalizeGuess("JIRAFA"), normalizeGuess("Pizza")]);
+    expect(unusedWordEntries(bank, used).map((entry) => entry.word)).toEqual(["tortuga"]);
+  });
+
+  it("conserva todo el pool cuando no hay palabras usadas", () => {
+    expect(unusedWordEntries(bank, new Set())).toEqual(bank);
+  });
+
+  it("devuelve vacío cuando se usaron todas", () => {
+    const used = new Set(bank.map((entry) => normalizeGuess(entry.word)));
+    expect(unusedWordEntries(bank, used)).toEqual([]);
+  });
+});
+
+describe("cierre anticipado del turno", () => {
+  it("se cierra solo cuando acertaron todos los adivinadores conectados", () => {
+    expect(allGuessersCorrect(["a", "b"], ["a", "b"])).toBe(true);
+    expect(allGuessersCorrect(["b", "a"], ["a", "b"])).toBe(true);
+    expect(allGuessersCorrect(["a"], ["a", "b"])).toBe(false);
+    expect(allGuessersCorrect([], ["a"])).toBe(false);
+  });
+
+  it("no se cierra sin adivinadores conectados", () => {
+    expect(allGuessersCorrect([], [])).toBe(false);
+    expect(allGuessersCorrect(["a"], [])).toBe(false);
+  });
+
+  it("ignora a los jugadores desconectados que no acertaron", () => {
+    // El dibujante y los desconectados no forman parte de `guesserIds`.
+    expect(allGuessersCorrect(["a"], ["a"])).toBe(true);
   });
 });

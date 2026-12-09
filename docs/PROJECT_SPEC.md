@@ -179,6 +179,14 @@ automática de la primera opción si el dibujante no responde. Solo el
 dibujante recibe `wordOptions` y la palabra completa; los adivinadores
 reciben longitud, categoría y máscara.
 
+**Sin repetición en la misma partida (2026-12-08):** el servidor guarda en
+`game.used_words_json` la forma normalizada de cada palabra elegida para
+dibujar. Los turnos siguientes construyen sus opciones solo con palabras
+no usadas. Si el pool filtrado se agota antes de completar los turnos, se
+reciclan las palabras y se avisa en el chat; mientras queden palabras
+nuevas no se repite ninguna. Si solo quedan una o dos, se ofrecen esas en
+lugar de cancelar la partida.
+
 ### 6.7 Dibujo
 
 Herramientas iniciales: - Lápiz. - Borrador. - Selector de color. -
@@ -224,6 +232,12 @@ respuesta. Durante `DRAWING`, los adivinadores compiten escribiendo; el
 dibujante y quien ya acertó solo chatean. El servidor normaliza, decide
 el `kind` (`chat`, `guess`, `correct`, `system`) y registra un acierto por
 jugador y turno.
+
+**Cierre anticipado (2026-12-08):** cuando todos los adivinadores
+conectados han acertado, el servidor cierra el turno de inmediato sin
+esperar al temporizador. Los jugadores desconectados no bloquean el
+cierre; si se desconecta el último adivinador pendiente, el turno se
+cierra en ese momento.
 
 ### 6.9 Pistas
 

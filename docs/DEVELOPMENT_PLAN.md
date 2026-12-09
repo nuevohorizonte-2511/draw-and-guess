@@ -116,6 +116,17 @@ segundo valía igual que en el primero. Detalle en `PROJECT_SPEC.md` §6.10.1.
 7/7 en local y en el preview (`07e3896c-ddb0-4ede-9ba2-58d3fe234038`);
 Fase 4 15/15 y presencia 8/8 sin regresiones.
 
+**Ajuste de partida (2026-12-08):** el turno se cierra en cuanto aciertan
+todos los adivinadores conectados, sin esperar al temporizador; los
+desconectados no bloquean el cierre. Las palabras elegidas para dibujar se
+guardan normalizadas en `game.used_words_json` y no se repiten mientras
+queden nuevas; si el pool filtrado se agota, se reciclan con aviso en el
+chat. El banco general crece a 360 palabras (40 por categoría) y las
+partidas con una o dos palabras disponibles ya no se cancelan: se ofrecen
+esas opciones. Verificación: 109 pruebas unitarias y 4/4 comprobaciones de
+integración con WebSockets reales en local (cierre con un adivinador
+ausente y rotación sin repetición con reciclado).
+
 Criterios de aceptación cubiertos: el secreto no llega a adivinadores
 (snapshot filtrado por rol); el servidor cierra el turno y selecciona
 palabra sin acción del cliente; cada jugador puntúa una sola vez; el

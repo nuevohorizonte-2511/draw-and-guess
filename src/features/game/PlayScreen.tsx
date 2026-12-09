@@ -202,6 +202,13 @@ export function PlayScreen({
     game.phaseEndsAt !== null && remaining !== null && game.turnSeconds > 0
       ? Math.max(0, Math.min(1, remaining / game.turnSeconds))
       : null;
+  const timerUrgent = game.phase === "DRAWING" && progress !== null && progress < 0.2;
+  const timerLabel =
+    game.phase === "DRAWING"
+      ? "para dibujar"
+      : game.phase === "WORD_SELECTION"
+        ? "para elegir"
+        : "siguiente turno";
 
   return (
     <section className="play" aria-labelledby="play-title">
@@ -236,14 +243,12 @@ export function PlayScreen({
 
         {remaining !== null && (
           <div
-            className={`game-timer${progress !== null && progress < 0.2 ? " game-timer--urgent" : ""}`}
+            className={`game-timer${timerUrgent ? " game-timer--urgent" : ""}`}
             aria-label={`Quedan ${remaining} segundos`}
           >
             <span className="game-timer__value">{formatSeconds(remaining)}</span>
-            <span className="game-timer__label">
-              {game.phase === "DRAWING" ? "para dibujar" : "restantes"}
-            </span>
-            {progress !== null && (
+            <span className="game-timer__label">{timerLabel}</span>
+            {progress !== null && game.phase === "DRAWING" && (
               <span className="game-timer__bar" aria-hidden="true">
                 <span style={{ width: `${Math.round(progress * 100)}%` }} />
               </span>

@@ -219,8 +219,9 @@ del Durable Object, sin migración D1:
 - `game`: una fila con `phase`, `round`, `total_turns`, `rounds`, `turn`,
   `turn_seconds`, `drawer_id`, `word`, `category`, `options_json`,
   `phase_ends_at`, `revealed_json`, `correct_json`, `round_result_json`,
-  `winner_ids_json` y `started_at`. `word` y `options_json` son secretos
-  del servidor.
+  `winner_ids_json`, `used_words_json` y `started_at`. `word` y
+  `options_json` son secretos del servidor. `used_words_json` guarda las
+  palabras normalizadas ya elegidas para dibujar en la partida.
 - `game_players`: participantes con `player_id`, `position`, `points` y
   `correct_guesses`, fijados al iniciar la partida.
 
@@ -245,6 +246,12 @@ Los Durable Objects creados antes de esta fase se migran con
 `ensureColumn` al abrirse. Las palabras de sala solo se entregan al
 anfitrión en `WAITING` o `MATCH_RESULTS`, nunca a invitados ni durante la
 partida.
+
+**Ajustes de partida (2026-12-08).** Se añade `game.used_words_json`
+(`TEXT NOT NULL DEFAULT '[]'`) con `ensureColumn` para los Durable Objects
+existentes. Guarda las palabras normalizadas ya elegidas para dibujar y se
+reinicia al empezar una partida o al reciclar un pool agotado. No cambia
+el contrato de `GameView` ni requiere migración D1.
 
 ## 4. Mensajes cliente → servidor
 
@@ -456,8 +463,9 @@ El servidor aplica una lista blanca de propiedades y rangos.
 Solo el anfitrión. El servidor valida la lista blanca completa, los
 equipos y el pool de palabras antes de crear la partida. Si en modo
 equipos falta un equipo con jugadores conectados responde
-`TEAMS_REQUIRED`; si no hay al menos tres palabras disponibles responde
-`WORD_POOL_TOO_SMALL`.
+`TEAMS_REQUIRED`; si no hay ninguna palabra disponible responde
+`WORD_POOL_TOO_SMALL`. Con una o dos palabras disponibles la partida
+puede iniciar y se ofrecen solo esas opciones.
 
 ### 4.8.1 `HOST_SET_TEAM`
 
@@ -766,8 +774,16 @@ Reglas de privacidad:
 
 Reglas de juego implementadas:
 
-- Selección de palabra: 3 opciones, 15 s; si el dibujante no elige, el
-  servidor toma la primera opción.
+- Selección de palabra: hasta 3 opciones (o las que queden en el pool),
+  15 s; si el dibujante no elige, el servidor toma la primera opción.
+- Sin repetición: cada palabra elegida para dibujar se guarda normalizada
+  en `used_words_json` y no vuelve a ofrecerse en los turnos siguientes.
+  Si el pool filtrado se agota, se reciclan las palabras y se avisa en el
+  chat; mientras queden nuevas no se repite ninguna.
+- Cierre anticipado: cuando todos los adivinadores conectados han acertado,
+  el turno pasa a `ROUND_RESULTS` sin esperar al temporizador. Los
+  desconectados no bloquean el cierre y, al irse el último pendiente, el
+  turno también se cierra.
 - Pistas: se revelan como máximo dos letras (nunca todas) al 45 % y 75 %
   del turno, mediante alarmas del DO.
 - Respuestas: se normalizan (mayúsculas, tildes y espacios) en servidor.
