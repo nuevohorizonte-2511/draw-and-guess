@@ -134,7 +134,11 @@ dibujante no puede responder su palabra; las transiciones inválidas, la
 selección de no-dibujantes y la expulsión en partida se rechazan; la
 partida bloquea nuevas entradas y permite reconexión de participantes.
 
-Pendiente: verificación en el preview tras el despliegue.
+**Verificación en preview (2026-12-08):** desplegada en el Worker
+`31af6435-5ff1-445b-8025-a46d1046aba4`. La suite de cierre anticipado y
+palabras sin repetición supera 4/4 comprobaciones contra el preview. No se
+aplicó ninguna migración D1: `game.used_words_json` se crea con
+`ensureColumn`.
 
 **Verificación en preview (2026-12-06):** desplegada en el Worker
 `70bf244a-b44f-4b46-aa5f-5387025df49f`. La suite de partida supera

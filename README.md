@@ -374,7 +374,9 @@ el preview con el mismo navegador headless.
 - Verificación local: 109 pruebas unitarias e integración 4/4 con WebSockets reales (5 jugadores con
   un adivinador ausente y 3 jugadores con 2 palabras para comprobar rotación y reciclado).
 - Sin migración D1: `game.used_words_json` se crea o migra con `ensureColumn` en SQLite del Durable
-  Object. Pendiente de despliegue en el preview.
+  Object.
+- Desplegado en el preview el 2026-12-08 (Worker `31af6435-5ff1-445b-8025-a46d1046aba4`); la suite de
+  cierre anticipado y palabras sin repetición supera 4/4 comprobaciones contra el preview.
 
 Limitaciones conocidas:
 
